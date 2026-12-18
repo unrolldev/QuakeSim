@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { ASCE_LIMITS, MATERIALS } from '../physics/materials';
-import { BuildingParams, RetrofitParams, StructuralSystem, TowerState } from '../physics/types';
+import { ASCE_LIMITS } from '../physics/materials';
+import { BuildingParams, MaterialId, RetrofitParams, StructuralSystem, TowerState } from '../physics/types';
 import { ParticleSystem3D } from './ParticleSystem3D';
+import { createBrickTexture, createConcreteTexture, createTimberTexture } from './ProceduralMaterials';
 
 export const VISUAL_DISP_SCALE = 2.4;
 
@@ -9,7 +10,8 @@ interface StoryVisual {
   floorGroup: THREE.Group;
   slabMesh: THREE.Mesh;
   slabXrayEdges: THREE.LineSegments;
-  interiorGlowMesh: THREE.Mesh;
+  coreMesh: THREE.Mesh;
+  interiorCeilingMesh: THREE.Mesh;
   glassPanels: THREE.Mesh[];
   mullions: THREE.Mesh[];
   columnGroup: THREE.Group;
@@ -22,12 +24,11 @@ interface StoryVisual {
     topX: number;
     topZ: number;
   }>;
+  baseColumnColor: THREE.Color;
 }
 
 interface IsolatorVisual {
   pivotGroup: THREE.Group;
-  xLocal: number;
-  zLocal: number;
 }
 
 interface LinkVisual {
@@ -41,16 +42,73 @@ const UP_VEC = new THREE.Vector3(0, 1, 0);
 const TMP_A = new THREE.Vector3();
 const TMP_B = new THREE.Vector3();
 const TMP_DIR = new THREE.Vector3();
-const TMP_COLOR_SAFE = new THREE.Color(0x10b981);
-const TMP_COLOR_CYAN = new THREE.Color(0x22d3ee);
+const TMP_COLOR_XRAY_SAFE = new THREE.Color(0x22d3ee);
 const TMP_COLOR_WARN = new THREE.Color(0xf59e0b);
-const TMP_COLOR_FAIL = new THREE.Color(0xff1e42);
+const TMP_COLOR_FAIL = new THREE.Color(0xff2238);
 const TMP_COLOR_OUT = new THREE.Color();
 
+function getMaterialVisualPreset(material: MaterialId): {
+  colHex: number;
+  slabHex: number;
+  spandrelHex: number;
+  glassHex: number;
+  glassOpacity: number;
+  colRoughness: number;
+  colMetalness: number;
+  texture?: THREE.CanvasTexture;
+} {
+  switch (material) {
+    case 'concrete':
+      return {
+        colHex: 0x9aa3ad,
+        slabHex: 0x646e7a,
+        spandrelHex: 0x4b5563,
+        glassHex: 0x1b334b,
+        glassOpacity: 0.44,
+        colRoughness: 0.85,
+        colMetalness: 0.06,
+        texture: createConcreteTexture('#7e8792', 20),
+      };
+    case 'timber':
+      return {
+        colHex: 0xb77944,
+        slabHex: 0x87552b,
+        spandrelHex: 0x47362b,
+        glassHex: 0x203a4f,
+        glassOpacity: 0.34,
+        colRoughness: 0.72,
+        colMetalness: 0.04,
+        texture: createTimberTexture(),
+      };
+    case 'masonry':
+      return {
+        colHex: 0x9d5345,
+        slabHex: 0x5c4f49,
+        spandrelHex: 0x4c3f39,
+        glassHex: 0x192a3c,
+        glassOpacity: 0.48,
+        colRoughness: 0.9,
+        colMetalness: 0.02,
+        texture: createBrickTexture(),
+      };
+    case 'steel':
+    default:
+      return {
+        colHex: 0x2b3440,
+        slabHex: 0x3b4452,
+        spandrelHex: 0x1e2631,
+        glassHex: 0x132b42,
+        glassOpacity: 0.42,
+        colRoughness: 0.32,
+        colMetalness: 0.85,
+      };
+  }
+}
+
 /**
- * Procedural 3D structural skyscraper synced frame-by-frame to RK4 physics state.
- * Supports Architectural Glass Mode, X-Ray CAD Mode, Von Mises Stress Heatmap,
- * Taipei-101-style 3D TMD pendulum, Lead-Rubber Base Isolators, Cross-Bracing, and Mode Ghost.
+ * Photorealistic procedural skyscraper with real architectural materials,
+ * central concrete core, warm occupied office interior lighting, ground-floor lobby podium,
+ * mechanical crown, realistic glass reflections, Taipei-101 TMD, and FEA stress heatmap.
  */
 export class BuildingMesh3D {
   public readonly group = new THREE.Group();
@@ -87,7 +145,6 @@ export class BuildingMesh3D {
   private beaconPhase = 0;
   private sparkCooldown = 0;
 
-  // Shared reusable materials updated cleanly
   private slabMat!: THREE.MeshStandardMaterial;
   private glassMat!: THREE.MeshPhysicalMaterial;
   private mullionMat!: THREE.MeshStandardMaterial;
@@ -103,56 +160,60 @@ export class BuildingMesh3D {
     this.retrofitParams = retrofit;
     this.system = system;
 
-    const matSpec = MATERIALS[building.material];
+    const preset = getMaterialVisualPreset(building.material);
     const n = system.stories;
     const h = system.storyHeightM;
     const w = this.buildingWidth;
     const halfW = w * 0.5;
 
+    const concreteCoreTex = createConcreteTexture('#5b6470', 18);
     this.slabMat = new THREE.MeshStandardMaterial({
-      color: matSpec.slabColor,
-      roughness: 0.45,
-      metalness: 0.4,
+      color: preset.slabHex,
+      map: preset.texture ?? concreteCoreTex,
+      roughness: 0.65,
+      metalness: building.material === 'steel' ? 0.5 : 0.12,
     });
     this.xraySlabMat = new THREE.MeshBasicMaterial({
       color: 0x0f172a,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.2,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x38bdf8,
-      roughness: 0.08,
-      metalness: 0.15,
-      transmission: 0.0,
+      color: preset.glassHex,
+      roughness: 0.06,
+      metalness: 0.22,
+      reflectivity: 0.92,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
       transparent: true,
-      opacity: 0.26,
-      envMapIntensity: 1.8,
+      opacity: preset.glassOpacity,
+      envMapIntensity: 2.3,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.mullionMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
+      color: preset.spandrelHex,
       roughness: 0.35,
-      metalness: 0.85,
+      metalness: 0.8,
     });
 
     this.baseElevationY = retrofit.baseIsolationEnabled ? this.isolatorHeight : 0.08;
 
-    // 1. Lead-Rubber Base Isolators (when enabled)
+    // 1. Lead-Rubber Base Isolators
     this.isolatorGroup = new THREE.Group();
     this.isolators = [];
     if (retrofit.baseIsolationEnabled) {
       const rubberMat = new THREE.MeshStandardMaterial({
-        color: 0x111827,
-        roughness: 0.8,
-        metalness: 0.15,
+        color: 0x181c22,
+        roughness: 0.82,
+        metalness: 0.1,
       });
       const shimMat = new THREE.MeshStandardMaterial({
-        color: 0x94a3b8,
-        roughness: 0.25,
-        metalness: 0.9,
+        color: 0xa1aab5,
+        roughness: 0.28,
+        metalness: 0.88,
       });
       const coords = [-2.75, 0, 2.75];
       for (const ix of coords) {
@@ -160,14 +221,12 @@ export class BuildingMesh3D {
           const stack = new THREE.Group();
           stack.position.set(ix, 0, iz);
 
-          // Top and bottom steel mounting flanges
           const flangeGeo = new THREE.CylinderGeometry(0.54, 0.54, 0.08, 16);
           const botFlange = new THREE.Mesh(flangeGeo, shimMat);
           botFlange.position.y = 0.04;
           const topFlange = new THREE.Mesh(flangeGeo, shimMat);
           topFlange.position.y = this.isolatorHeight - 0.04;
 
-          // Pivot shearing body
           const pivotGroup = new THREE.Group();
           pivotGroup.position.set(0, this.isolatorHeight * 0.5, 0);
           const core = new THREE.Mesh(
@@ -175,7 +234,6 @@ export class BuildingMesh3D {
             rubberMat,
           );
           pivotGroup.add(core);
-          // Alternating steel lamination shims
           for (let s = -2; s <= 2; s++) {
             const shim = new THREE.Mesh(
               new THREE.CylinderGeometry(0.45, 0.45, 0.04, 16),
@@ -187,38 +245,54 @@ export class BuildingMesh3D {
 
           stack.add(botFlange, topFlange, pivotGroup);
           this.isolatorGroup.add(stack);
-          this.isolators.push({ pivotGroup, xLocal: ix, zLocal: iz });
+          this.isolators.push({ pivotGroup });
         }
       }
     }
     this.group.add(this.isolatorGroup);
 
-    // 2. Ground Base Slab / Transfer Girder
+    // 2. Ground Architectural Concrete Plinth & Entrance Canopy
     this.baseSlabGroup = new THREE.Group();
     this.baseSlabGroup.position.y = this.baseElevationY;
-    const baseSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(w + 0.5, 0.36, w + 0.5),
-      this.slabMat,
-    );
-    baseSlab.position.y = 0.18;
+    const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.7, 0.42, w + 0.7), this.slabMat);
+    baseSlab.position.y = 0.21;
     baseSlab.castShadow = true;
     baseSlab.receiveShadow = true;
-    this.baseSlabGroup.add(baseSlab);
+
+    // Steel architectural entrance canopy projecting slightly on front face
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 0.14, 1.3),
+      this.mullionMat,
+    );
+    canopy.position.set(0, 3.1, halfW + 0.58);
+    canopy.castShadow = true;
+    this.baseSlabGroup.add(baseSlab, canopy);
     this.group.add(this.baseSlabGroup);
 
     // 3. Superstructure Stories (0..N-1)
     this.storyVisuals = [];
-    const colGeo = new THREE.BoxGeometry(0.32, h, 0.32);
-    const braceGeo = new THREE.CylinderGeometry(0.065, 0.065, 1.0, 8);
+    const colGeo = new THREE.BoxGeometry(0.36, h, 0.36);
+    const braceGeo = new THREE.CylinderGeometry(0.068, 0.068, 1.0, 10);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x3b424c,
+      map: concreteCoreTex,
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+
     const colOffsets: Array<[number, number]> = [
-      [-halfW + 0.25, -halfW + 0.25],
-      [halfW - 0.25, -halfW + 0.25],
-      [-halfW + 0.25, halfW - 0.25],
-      [halfW - 0.25, halfW - 0.25],
-      [0, -halfW + 0.25],
-      [0, halfW - 0.25],
-      [-halfW + 0.25, 0],
-      [halfW - 0.25, 0],
+      [-halfW + 0.24, -halfW + 0.24],
+      [halfW - 0.24, -halfW + 0.24],
+      [-halfW + 0.24, halfW - 0.24],
+      [halfW - 0.24, halfW - 0.24],
+      [-1.3, -halfW + 0.24],
+      [1.3, -halfW + 0.24],
+      [-1.3, halfW - 0.24],
+      [1.3, halfW - 0.24],
+      [-halfW + 0.24, -1.3],
+      [-halfW + 0.24, 1.3],
+      [halfW - 0.24, -1.3],
+      [halfW - 0.24, 1.3],
     ];
 
     for (let i = 0; i < n; i++) {
@@ -226,45 +300,58 @@ export class BuildingMesh3D {
       const floorY = this.baseElevationY + (i + 1) * h;
       floorGroup.position.set(0, floorY, 0);
 
-      // Floor slab
-      const slabGeo = new THREE.BoxGeometry(w + 0.2, 0.32, w + 0.2);
+      // Architectural spandrel fascia + structural slab
+      const slabGeo = new THREE.BoxGeometry(w + 0.18, 0.44, w + 0.18);
       const slabMesh = new THREE.Mesh(slabGeo, this.slabMat);
       slabMesh.castShadow = true;
       slabMesh.receiveShadow = true;
 
-      // X-Ray wireframe edge outline for slab
       const slabEdgesGeo = new THREE.EdgesGeometry(slabGeo);
       const slabXrayEdges = new THREE.LineSegments(
         slabEdgesGeo,
         new THREE.LineBasicMaterial({
           color: 0x38bdf8,
           transparent: true,
-          opacity: 0.7,
+          opacity: 0.72,
         }),
       );
       slabXrayEdges.visible = false;
 
-      // Subtle architectural interior floor glow box
-      const interiorGlowMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(w - 1.2, 0.14, w - 1.2),
+      // Central reinforced concrete elevator/utility core inside the floor
+      const coreMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6, h - 0.44, 2.6),
+        coreMat,
+      );
+      coreMesh.position.y = -h * 0.5;
+      coreMesh.castShadow = true;
+      coreMesh.receiveShadow = true;
+
+      // Warm realistic 3000K-3800K architectural interior office ceiling illumination
+      // Subtle floor-to-floor occupancy variation so floors look naturally lived-in
+      const isOccupiedBright = (i * 7 + 3) % 5 !== 0;
+      const warmTint = i === 0 ? 0xffdfb0 : isOccupiedBright ? 0xfbe3bd : 0x94a3b8;
+      const warmInt = i === 0 ? 0.55 : isOccupiedBright ? 0.34 : 0.1;
+      const interiorCeilingMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w - 0.85, 0.1, w - 0.85),
         new THREE.MeshStandardMaterial({
-          color: 0x1e293b,
-          emissive: 0xbae6fd,
-          emissiveIntensity: 0.28,
-          roughness: 0.6,
+          color: 0x1e2530,
+          emissive: warmTint,
+          emissiveIntensity: warmInt,
+          roughness: 0.7,
         }),
       );
-      interiorGlowMesh.position.y = -0.22;
+      interiorCeilingMesh.position.y = -0.27;
 
-      floorGroup.add(slabMesh, slabXrayEdges, interiorGlowMesh);
+      floorGroup.add(slabMesh, slabXrayEdges, coreMesh, interiorCeilingMesh);
 
-      // Columns spanning from story below up to this floor slab (centered at -h/2 inside a separate group)
+      const baseColumnColor = new THREE.Color(preset.colHex);
       const columnMat = new THREE.MeshStandardMaterial({
-        color: TMP_COLOR_SAFE,
-        emissive: TMP_COLOR_SAFE,
-        emissiveIntensity: 0.28,
-        roughness: 0.28,
-        metalness: 0.78,
+        color: baseColumnColor,
+        map: preset.texture ?? null,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: preset.colRoughness,
+        metalness: preset.colMetalness,
       });
 
       const columnGroup = new THREE.Group();
@@ -273,28 +360,23 @@ export class BuildingMesh3D {
         const col = new THREE.Mesh(colGeo, columnMat);
         col.position.set(cx, 0, cz);
         col.castShadow = true;
+        col.receiveShadow = true;
         columnGroup.add(col);
       }
 
-      // Curtain wall glass & mullions attached to columnGroup so glass shears smoothly with frame!
+      // Reflective architectural curtain glass & fine mullions
       const glassPanels: THREE.Mesh[] = [];
       const mullions: THREE.Mesh[] = [];
-      const panelH = h - 0.34;
-      const panelW = w - 0.1;
+      const panelH = h - 0.44;
+      const panelW = w - 0.08;
 
-      const frontGlass = new THREE.Mesh(
-        new THREE.PlaneGeometry(panelW, panelH),
-        this.glassMat,
-      );
+      const frontGlass = new THREE.Mesh(new THREE.PlaneGeometry(panelW, panelH), this.glassMat);
       frontGlass.position.set(0, 0, halfW - 0.02);
       const backGlass = frontGlass.clone();
       backGlass.position.set(0, 0, -halfW + 0.02);
       backGlass.rotation.y = Math.PI;
 
-      const leftGlass = new THREE.Mesh(
-        new THREE.PlaneGeometry(panelW, panelH),
-        this.glassMat,
-      );
+      const leftGlass = new THREE.Mesh(new THREE.PlaneGeometry(panelW, panelH), this.glassMat);
       leftGlass.position.set(-halfW + 0.02, 0, 0);
       leftGlass.rotation.y = -Math.PI / 2;
       const rightGlass = leftGlass.clone();
@@ -304,9 +386,9 @@ export class BuildingMesh3D {
       glassPanels.push(frontGlass, backGlass, leftGlass, rightGlass);
       columnGroup.add(frontGlass, backGlass, leftGlass, rightGlass);
 
-      // Architectural mullions along facades
-      const mullionGeo = new THREE.BoxGeometry(0.08, panelH, 0.08);
-      for (const mOff of [-1.8, 1.8]) {
+      // Fine vertical architectural mullions
+      const mullionGeo = new THREE.BoxGeometry(0.065, panelH, 0.075);
+      for (const mOff of [-2.4, -1.3, 0, 1.3, 2.4]) {
         const mF = new THREE.Mesh(mullionGeo, this.mullionMat);
         mF.position.set(mOff, 0, halfW - 0.01);
         const mB = new THREE.Mesh(mullionGeo, this.mullionMat);
@@ -319,22 +401,18 @@ export class BuildingMesh3D {
         columnGroup.add(mF, mB, mL, mR);
       }
 
-      // Diagonal Steel Cross-Bracing (when enabled)
+      // Diagonal Steel Cross-Bracing
       const braceGroup = new THREE.Group();
       const braceLinks: StoryVisual['braceLinks'] = [];
       if (retrofit.crossBracingEnabled) {
-        const edge = halfW - 0.25;
+        const edge = halfW - 0.24;
         const pairs: Array<[number, number, number, number]> = [
-          // Front facade X-brace
           [-edge, edge, edge, edge],
           [edge, edge, -edge, edge],
-          // Back facade X-brace
           [-edge, -edge, edge, -edge],
           [edge, -edge, -edge, -edge],
-          // Left facade X-brace
           [-edge, -edge, -edge, edge],
           [-edge, edge, -edge, -edge],
-          // Right facade X-brace
           [edge, -edge, edge, edge],
           [edge, edge, edge, -edge],
         ];
@@ -350,46 +428,62 @@ export class BuildingMesh3D {
         floorGroup,
         slabMesh,
         slabXrayEdges,
-        interiorGlowMesh,
+        coreMesh,
+        interiorCeilingMesh,
         glassPanels,
         mullions,
         columnGroup,
         columnMat,
         braceGroup,
         braceLinks,
+        baseColumnColor,
       });
     }
 
-    // 4. Rooftop Parapet, Aviation Beacon & Taipei-101 Tuned Mass Damper Penthouse
+    // 4. Rooftop Architectural Parapet, HVAC Mechanical Unit, Beacon & TMD Sky-Observatory
     const roofY = this.baseElevationY + n * h;
     this.roofGroup = new THREE.Group();
     this.roofGroup.position.set(0, roofY, 0);
 
-    // Rooftop crown parapet & spire beacon
     const parapetMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.35,
-      metalness: 0.85,
+      color: 0x252d38,
+      roughness: 0.4,
+      metalness: 0.82,
     });
-    const parapetW = w + 0.25;
-    const pFront = new THREE.Mesh(new THREE.BoxGeometry(parapetW, 0.45, 0.16), parapetMat);
-    pFront.position.set(0, 0.32, parapetW * 0.5 - 0.08);
+    const parapetW = w + 0.24;
+    const pFront = new THREE.Mesh(new THREE.BoxGeometry(parapetW, 0.58, 0.18), parapetMat);
+    pFront.position.set(0, 0.36, parapetW * 0.5 - 0.09);
     const pBack = pFront.clone();
-    pBack.position.z = -parapetW * 0.5 + 0.08;
-    const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.45, parapetW), parapetMat);
-    pLeft.position.set(-parapetW * 0.5 + 0.08, 0.32, 0);
+    pBack.position.z = -parapetW * 0.5 + 0.09;
+    const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, parapetW), parapetMat);
+    pLeft.position.set(-parapetW * 0.5 + 0.09, 0.36, 0);
     const pRight = pLeft.clone();
-    pRight.position.x = parapetW * 0.5 - 0.08;
+    pRight.position.x = parapetW * 0.5 - 0.09;
     this.roofGroup.add(pFront, pBack, pLeft, pRight);
 
-    // Aviation beacon mast
-    const mastX = retrofit.tmdEnabled ? -3.1 : 0;
-    const mastZ = retrofit.tmdEnabled ? -3.1 : 0;
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 2.2, 8), parapetMat);
-    mast.position.set(mastX, 1.2, mastZ);
-    this.beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b3b });
-    const beaconBulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 12), this.beaconMat);
-    beaconBulb.position.set(mastX, 2.35, mastZ);
+    if (!retrofit.tmdEnabled) {
+      // Realistic rooftop mechanical penthouse & cooling louvers on bare tower
+      const mechUnit = new THREE.Mesh(
+        new THREE.BoxGeometry(3.4, 1.5, 3.0),
+        new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65, metalness: 0.45 }),
+      );
+      mechUnit.position.set(-0.4, 0.95, -0.3);
+      mechUnit.castShadow = true;
+      const hvacFan = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.6, 0.6, 0.4, 14),
+        parapetMat,
+      );
+      hvacFan.position.set(1.9, 0.45, 1.2);
+      this.roofGroup.add(mechUnit, hvacFan);
+    }
+
+    const mastX = retrofit.tmdEnabled ? -3.15 : 2.6;
+    const mastZ = retrofit.tmdEnabled ? -3.15 : -2.6;
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.08, 2.5, 8), parapetMat);
+    mast.position.set(mastX, 1.35, mastZ);
+    this.beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+    const beaconBulb = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 12), this.beaconMat);
+    beaconBulb.position.set(mastX, 2.65, mastZ);
     this.roofGroup.add(mast, beaconBulb);
 
     this.tmdCables = [];
@@ -404,11 +498,8 @@ export class BuildingMesh3D {
     }
 
     this.group.add(this.roofGroup);
-
-    // 5. Mode Shape Ghost Hologram Skeleton
     this.buildModeGhost(n, h, w);
 
-    // Re-apply current X-Ray and Mode Overlay toggles
     this.setXrayMode(this.xrayMode);
     this.setModeOverlay(this.activeModeOverlay);
   }
@@ -419,32 +510,34 @@ export class BuildingMesh3D {
     const halfPh = phW * 0.5;
 
     const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.25,
-      metalness: 0.9,
+      color: 0x262f3b,
+      roughness: 0.3,
+      metalness: 0.88,
     });
     const pentGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x67e8f9,
-      roughness: 0.05,
-      metalness: 0.1,
+      color: 0x9ec5df,
+      roughness: 0.06,
+      metalness: 0.15,
+      clearcoat: 1.0,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.14,
+      envMapIntensity: 2.0,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
 
-    // Penthouse corner gantry columns & top ring
-    const postGeo = new THREE.BoxGeometry(0.22, phH, 0.22);
+    const postGeo = new THREE.BoxGeometry(0.24, phH, 0.24);
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const post = new THREE.Mesh(postGeo, frameMat);
         post.position.set(sx * halfPh, phH * 0.5, sz * halfPh);
+        post.castShadow = true;
         this.roofGroup.add(post);
       }
     }
 
-    const beamXGeo = new THREE.BoxGeometry(phW + 0.24, 0.24, 0.24);
-    const beamZGeo = new THREE.BoxGeometry(0.24, 0.24, phW + 0.24);
+    const beamXGeo = new THREE.BoxGeometry(phW + 0.24, 0.26, 0.26);
+    const beamZGeo = new THREE.BoxGeometry(0.26, 0.26, phW + 0.24);
     for (const sz of [-halfPh, halfPh]) {
       const bx = new THREE.Mesh(beamXGeo, frameMat);
       bx.position.set(0, phH, sz);
@@ -456,19 +549,14 @@ export class BuildingMesh3D {
       this.roofGroup.add(bz);
     }
 
-    // Diagonal gantry cross-frame overhead to hold pendulum pivot
-    const topCross1 = new THREE.Mesh(
-      new THREE.BoxGeometry(phW * 1.38, 0.2, 0.24),
-      frameMat,
-    );
+    const topCross1 = new THREE.Mesh(new THREE.BoxGeometry(phW * 1.38, 0.22, 0.24), frameMat);
     topCross1.position.set(0, phH - 0.12, 0);
     topCross1.rotation.y = Math.PI / 4;
     const topCross2 = topCross1.clone();
     topCross2.rotation.y = -Math.PI / 4;
     this.roofGroup.add(topCross1, topCross2);
 
-    // Penthouse glass enclosure
-    const glassPanelGeo = new THREE.PlaneGeometry(phW - 0.12, phH - 0.25);
+    const glassPanelGeo = new THREE.PlaneGeometry(phW - 0.14, phH - 0.26);
     const pgFront = new THREE.Mesh(glassPanelGeo, pentGlassMat);
     pgFront.position.set(0, phH * 0.5, halfPh);
     const pgBack = pgFront.clone();
@@ -483,69 +571,54 @@ export class BuildingMesh3D {
     this.penthouseGlassPanels.push(pgFront, pgBack, pgLeft, pgRight);
     this.roofGroup.add(pgFront, pgBack, pgLeft, pgRight);
 
-    // Glowing cyan floor pad inside penthouse
-    const pad = new THREE.Mesh(
-      new THREE.RingGeometry(1.1, 2.35, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0x22d3ee,
-        transparent: true,
-        opacity: 0.35,
-        side: THREE.DoubleSide,
-      }),
+    // Architectural concrete observatory floor & brushed steel bumper ring
+    const bumperRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.15, 0.08, 12, 36),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.85 }),
     );
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.y = 0.19;
-    this.roofGroup.add(pad);
+    bumperRing.rotation.x = Math.PI / 2;
+    bumperRing.position.y = 0.26;
+    this.roofGroup.add(bumperRing);
 
-    // Taipei-101 Brushed-Gold Spherical Pendulum Mass
-    const radius = Math.max(0.68, Math.min(1.08, 0.65 + massRatio * 4.5));
+    // Taipei-101 Multi-Plate Brushed-Gold Steel Pendulum Mass
+    const radius = Math.max(0.7, Math.min(1.08, 0.65 + massRatio * 4.5));
     this.tmdSphereGroup = new THREE.Group();
     this.tmdSphereGroup.position.set(0, 1.95, 0);
 
     const goldMat = new THREE.MeshStandardMaterial({
-      color: 0xf5b942,
-      emissive: 0x78350f,
-      emissiveIntensity: 0.35,
-      roughness: 0.18,
-      metalness: 0.94,
+      color: 0xd9a43b,
+      roughness: 0.22,
+      metalness: 0.92,
+      envMapIntensity: 1.6,
     });
     const bandMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.3,
-      metalness: 0.9,
-    });
-    const collarMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
-      metalness: 0.7,
+      color: 0x1e293b,
+      roughness: 0.32,
+      metalness: 0.88,
     });
 
-    const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 24), goldMat);
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 36, 28), goldMat);
     sphere.castShadow = true;
-    const eqRing = new THREE.Mesh(
-      new THREE.TorusGeometry(radius * 1.02, 0.06, 12, 32),
-      bandMat,
-    );
-    eqRing.rotation.x = Math.PI / 2;
-    const upperRing = new THREE.Mesh(
-      new THREE.TorusGeometry(radius * 0.72, 0.04, 10, 28),
-      collarMat,
-    );
-    upperRing.rotation.x = Math.PI / 2;
-    upperRing.position.y = radius * 0.68;
 
-    this.tmdSphereGroup.add(sphere, eqRing, upperRing);
+    // Stacked steel damper plate seams like real Taipei-101 laminated plates
+    for (const yRatio of [-0.45, 0, 0.45]) {
+      const rRing = radius * Math.sqrt(Math.max(0.15, 1 - yRatio * yRatio)) * 1.01;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(rRing, 0.032, 10, 32), bandMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = radius * yRatio;
+      this.tmdSphereGroup.add(ring);
+    }
+
+    this.tmdSphereGroup.add(sphere);
     this.roofGroup.add(this.tmdSphereGroup);
 
-    // 4 Suspension Cables from gantry down to sphere yoke
+    // 4 Realistic High-Tensile Steel Suspension Cables (non-glowing metallic)
     const cableMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.2,
+      color: 0xcbd5e1,
+      roughness: 0.24,
       metalness: 0.92,
     });
-    const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 8);
+    const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 10);
     const cableCorners: Array<[number, number]> = [
       [-1.5, -1.5],
       [1.5, -1.5],
@@ -554,6 +627,7 @@ export class BuildingMesh3D {
     ];
     for (const [cx, cz] of cableCorners) {
       const cable = new THREE.Mesh(cableGeo, cableMat);
+      cable.castShadow = true;
       this.roofGroup.add(cable);
       this.tmdCables.push({
         mesh: cable,
@@ -562,15 +636,13 @@ export class BuildingMesh3D {
       });
     }
 
-    // 4 Viscous Damper Pistons around base ring
+    // 4 Realistic Hydraulic Viscous Damper Pistons (industrial slate barrel + chrome shaft)
     const damperMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.65,
-      roughness: 0.22,
+      color: 0x3b495e,
+      roughness: 0.28,
       metalness: 0.85,
     });
-    const damperGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.0, 10);
+    const damperGeo = new THREE.CylinderGeometry(0.065, 0.065, 1.0, 12);
     const damperCorners: Array<[number, number]> = [
       [-2.35, -2.35],
       [2.35, -2.35],
@@ -579,6 +651,7 @@ export class BuildingMesh3D {
     ];
     for (const [dx, dz] of damperCorners) {
       const damper = new THREE.Mesh(damperGeo, damperMat);
+      damper.castShadow = true;
       this.roofGroup.add(damper);
       this.tmdDampers.push({
         mesh: damper,
@@ -591,16 +664,13 @@ export class BuildingMesh3D {
       });
     }
 
-    // 3D Glowing Pendulum Motion Arc Trail
+    // Subtle crisp amber motion arc trail under pendulum
     const trailGeo = new THREE.BufferGeometry();
-    trailGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(this.tmdTrailPositions, 3),
-    );
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(this.tmdTrailPositions, 3));
     const trailMat = new THREE.LineBasicMaterial({
-      color: 0xfbbf24,
+      color: 0xf59e0b,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.75,
     });
     this.tmdTrailLine = new THREE.Line(trailGeo, trailMat);
     this.tmdTrailLine.frustumCulled = false;
@@ -612,9 +682,9 @@ export class BuildingMesh3D {
     this.modeGhostFloors = [];
     const ghostGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w + 0.55, 0.22, w + 0.55));
     const ghostMat = new THREE.LineBasicMaterial({
-      color: 0x22d3ee,
+      color: 0x38bdf8,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.85,
     });
 
     for (let i = 0; i < stories; i++) {
@@ -632,7 +702,8 @@ export class BuildingMesh3D {
     for (const story of this.storyVisuals) {
       story.slabMesh.material = enabled ? this.xraySlabMat : this.slabMat;
       story.slabXrayEdges.visible = enabled;
-      story.interiorGlowMesh.visible = !enabled;
+      story.coreMesh.visible = !enabled;
+      story.interiorCeilingMesh.visible = !enabled;
       for (const glass of story.glassPanels) {
         glass.visible = !enabled;
       }
@@ -665,7 +736,6 @@ export class BuildingMesh3D {
     const baseDispX = state.uBase * VISUAL_DISP_SCALE;
     this.baseSlabGroup.position.x = baseDispX;
 
-    // 1. Shear Lead-Rubber Base Isolators
     if (this.retrofitParams.baseIsolationEnabled && this.isolators.length > 0) {
       const shearAngle = -Math.atan2(baseDispX, this.isolatorHeight);
       const lenScale = Math.hypot(baseDispX, this.isolatorHeight) / this.isolatorHeight;
@@ -678,7 +748,6 @@ export class BuildingMesh3D {
       }
     }
 
-    // 2. Superstructure Floors, Columns, Braces & Stress Heatmap
     this.sparkCooldown = Math.max(0, this.sparkCooldown - dt);
     const worldGroupX = this.group.parent ? this.group.parent.position.x : 0;
 
@@ -690,7 +759,6 @@ export class BuildingMesh3D {
       const uBelow = i === 0 ? baseDispX : state.u[i - 1]! * VISUAL_DISP_SCALE;
       const deltaX = uHere - uBelow;
 
-      // Subtle architectural tilt + plastic collapse lean
       const driftRatio = state.storyDriftRatio[i]!;
       const peakDriftRatio = state.peakStoryDriftRatio[i]!;
       const visualTiltZ = -Math.atan2(deltaX, h) * 0.35;
@@ -698,7 +766,6 @@ export class BuildingMesh3D {
       story.floorGroup.position.x = uHere;
       story.floorGroup.rotation.z = visualTiltZ;
 
-      // Position and shear structural column cage & curtain walls seamlessly between floors
       const midX = 0.5 * (uHere + uBelow);
       const shearAngle = -Math.atan2(deltaX, h);
       const shearLenScale = Math.hypot(deltaX, h) / h;
@@ -707,7 +774,6 @@ export class BuildingMesh3D {
       story.columnGroup.rotation.z = shearAngle;
       story.columnGroup.scale.set(1, shearLenScale, 1);
 
-      // Cross-bracing links exact corner endpoints
       if (story.braceLinks.length > 0) {
         const yBot = this.baseElevationY + i * h;
         const yTop = yBot + h;
@@ -719,37 +785,54 @@ export class BuildingMesh3D {
         }
       }
 
-      // Live Von Mises Stress Heatmap (blend story ratio + global structural distress gradient)
+      // Realistic structural appearance at rest; amber -> molten crimson stress glow under strain
+      // (In X-Ray CAD Mode, render full FEA cyan -> amber -> crimson heatmap)
       const localStress = Math.max(
         driftRatio / ASCE_LIMITS.CP,
         (peakDriftRatio / ASCE_LIMITS.CP) * 0.72,
       );
       const heightFalloff = 1.0 - (i / Math.max(1, n)) * 0.45;
-      const globalBleed = (state.maxDriftRatio / ASCE_LIMITS.CP) * 0.58 * heightFalloff;
+      const globalBleed = (state.maxDriftRatio / ASCE_LIMITS.CP) * 0.5 * heightFalloff;
       const s = Math.min(1.25, Math.max(0, Math.max(localStress, globalBleed)));
 
-      let emissiveInt = 0.25;
-      if (s < 0.28) {
-        // IO Safe: vibrant emerald-green to cool cyan
-        const t = s / 0.28;
-        TMP_COLOR_OUT.copy(TMP_COLOR_SAFE).lerp(TMP_COLOR_CYAN, t * 0.45);
-        emissiveInt = 0.34 + t * 0.25;
-      } else if (s < 0.62) {
-        // LS Elevated: cyan -> warm amber
-        const t = (s - 0.28) / 0.34;
-        TMP_COLOR_OUT.copy(TMP_COLOR_CYAN).lerp(TMP_COLOR_WARN, t);
-        emissiveInt = 0.48 + t * 0.6;
+      if (this.xrayMode) {
+        let emissiveInt = 0.35;
+        if (s < 0.28) {
+          TMP_COLOR_OUT.copy(TMP_COLOR_XRAY_SAFE);
+          emissiveInt = 0.35 + s * 0.45;
+        } else if (s < 0.62) {
+          const t = (s - 0.28) / 0.34;
+          TMP_COLOR_OUT.copy(TMP_COLOR_XRAY_SAFE).lerp(TMP_COLOR_WARN, t);
+          emissiveInt = 0.5 + t * 0.65;
+        } else {
+          const t = Math.min(1, (s - 0.62) / 0.38);
+          TMP_COLOR_OUT.copy(TMP_COLOR_WARN).lerp(TMP_COLOR_FAIL, t);
+          emissiveInt = 1.1 + t * 1.4;
+        }
+        story.columnMat.color.copy(TMP_COLOR_OUT);
+        story.columnMat.emissive.copy(TMP_COLOR_OUT);
+        story.columnMat.emissiveIntensity = emissiveInt;
       } else {
-        // CP / Collapse: amber -> molten crimson with bloom
-        const t = Math.min(1, (s - 0.62) / 0.38);
-        TMP_COLOR_OUT.copy(TMP_COLOR_WARN).lerp(TMP_COLOR_FAIL, t);
-        emissiveInt = 1.05 + t * 1.45;
+        if (s < 0.32) {
+          // Real-world architectural steel/concrete/wood material without artificial glow
+          story.columnMat.color.copy(story.baseColumnColor);
+          story.columnMat.emissive.setHex(0x000000);
+          story.columnMat.emissiveIntensity = 0;
+        } else if (s < 0.65) {
+          const t = (s - 0.32) / 0.33;
+          TMP_COLOR_OUT.copy(story.baseColumnColor).lerp(TMP_COLOR_WARN, t);
+          story.columnMat.color.copy(TMP_COLOR_OUT);
+          story.columnMat.emissive.copy(TMP_COLOR_WARN);
+          story.columnMat.emissiveIntensity = t * 0.75;
+        } else {
+          const t = Math.min(1, (s - 0.65) / 0.35);
+          TMP_COLOR_OUT.copy(TMP_COLOR_WARN).lerp(TMP_COLOR_FAIL, t);
+          story.columnMat.color.copy(TMP_COLOR_OUT);
+          story.columnMat.emissive.copy(TMP_COLOR_FAIL);
+          story.columnMat.emissiveIntensity = 0.9 + t * 1.45;
+        }
       }
-      story.columnMat.color.copy(TMP_COLOR_OUT);
-      story.columnMat.emissive.copy(TMP_COLOR_OUT);
-      story.columnMat.emissiveIntensity = emissiveInt;
 
-      // Emit sparks & dust if story breaches Collapse Prevention (2.5% drift)
       if (driftRatio >= ASCE_LIMITS.CP && this.sparkCooldown <= 0) {
         const worldY = tableSurfaceY + this.baseElevationY + (i + 0.5) * h;
         particles.emitFailureBurst(
@@ -761,19 +844,23 @@ export class BuildingMesh3D {
       }
     }
     if (this.sparkCooldown <= 0) {
-      this.sparkCooldown = 0.045; // Throttle particle bursts cleanly ~22 Hz
+      this.sparkCooldown = 0.045;
     }
 
-    // 3. Roof, Aviation Beacon & Tuned Mass Damper Kinematics
     const roofX = (state.u[n - 1] ?? 0) * VISUAL_DISP_SCALE;
     this.roofGroup.position.x = roofX;
     this.roofGroup.rotation.z =
-      n > 0 ? -Math.atan2((state.u[n - 1]! - (n > 1 ? state.u[n - 2]! : state.uBase)) * VISUAL_DISP_SCALE, h) * 0.3 : 0;
+      n > 0
+        ? -Math.atan2(
+            (state.u[n - 1]! - (n > 1 ? state.u[n - 2]! : state.uBase)) * VISUAL_DISP_SCALE,
+            h,
+          ) * 0.3
+        : 0;
 
     this.beaconPhase = (this.beaconPhase + dt * 1.8) % 1;
     if (this.beaconMat) {
       const pulse = this.beaconPhase < 0.3 ? 1.0 : 0.2;
-      this.beaconMat.color.setRGB(pulse, 0.12 * pulse, 0.12 * pulse);
+      this.beaconMat.color.setRGB(pulse, 0.1 * pulse, 0.1 * pulse);
     }
 
     if (this.retrofitParams.tmdEnabled) {
@@ -804,7 +891,6 @@ export class BuildingMesh3D {
         this.alignCylinder(damper.mesh, damper.anchor, TMP_B);
       }
 
-      // Append current pendulum position to 3D glowing trail ring buffer
       if (this.tmdTrailLine) {
         const tx = strokeVis;
         const ty = pendulumY - 0.85;
@@ -817,7 +903,6 @@ export class BuildingMesh3D {
           }
           this.tmdTrailFilled = true;
         } else {
-          // Shift buffer cleanly so line remains contiguous
           this.tmdTrailPositions.copyWithin(0, 3);
           const last = (TRAIL_POINTS - 1) * 3;
           this.tmdTrailPositions[last] = tx;
@@ -829,7 +914,6 @@ export class BuildingMesh3D {
       }
     }
 
-    // 4. Mode Shape Hologram Ghost Oscillation
     if (this.activeModeOverlay !== 0) {
       const modeIdx = Math.min(this.activeModeOverlay - 1, this.system.modeShapes.length - 1);
       const shape = this.system.modeShapes[modeIdx];
@@ -860,7 +944,7 @@ export class BuildingMesh3D {
       tableSurfaceY +
       this.baseElevationY +
       this.system.stories * this.system.storyHeightM +
-      (this.retrofitParams.tmdEnabled ? 5.6 : 1.8)
+      (this.retrofitParams.tmdEnabled ? 5.6 : 2.2)
     );
   }
 

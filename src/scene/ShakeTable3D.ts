@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 import { AsceLevel } from '../physics/types';
+import { createConcreteTexture, createHazardStripeTexture } from './ProceduralMaterials';
 
 interface ActuatorAssembly {
-  side: -1 | 1; // -1 = left side of platen, +1 = right side
+  side: -1 | 1;
   zOffset: number;
   outerX: number;
   rodMesh: THREE.Mesh;
-  baseRodLength: number;
 }
 
 /**
- * Heavy-steel hydraulic seismic shake-table assembly with telescoping chrome
- * actuator pistons, precision displacement ruler, and shockwave pulse ring.
+ * Real-world heavy industrial hydraulic seismic shake-table assembly
+ * featuring precast concrete reaction walls, safety hazard curbing,
+ * bolted steel platen, telescoping servo actuators, and status beacons.
  */
 export class ShakeTable3D {
   public readonly group = new THREE.Group();
@@ -27,144 +28,165 @@ export class ShakeTable3D {
   private pitHalfWidth = 7.4;
 
   constructor(labelText: string, accentColorHex: number) {
-    // 1. Fixed outer hydraulic pit housing
-    const pitMat = new THREE.MeshStandardMaterial({
-      color: 0x0b1120,
-      roughness: 0.55,
-      metalness: 0.72,
-    });
-    const pitRimMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.4,
-      metalness: 0.85,
+    const concreteTex = createConcreteTexture('#4b535e', 22);
+    concreteTex.repeat.set(3, 1);
+    const concreteMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa3ad,
+      map: concreteTex,
+      roughness: 0.88,
+      metalness: 0.05,
     });
 
-    const pitBase = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.5, 11.8), pitMat);
+    const steelPitMat = new THREE.MeshStandardMaterial({
+      color: 0x1b222c,
+      roughness: 0.55,
+      metalness: 0.75,
+    });
+
+    const hazardTex = createHazardStripeTexture();
+    hazardTex.repeat.set(6, 1);
+    const hazardMat = new THREE.MeshStandardMaterial({
+      map: hazardTex,
+      roughness: 0.65,
+      metalness: 0.1,
+    });
+
+    // 1. Concrete reaction pit & recessed steel foundation
+    const pitBase = new THREE.Mesh(new THREE.BoxGeometry(15.6, 0.5, 12.2), steelPitMat);
     pitBase.position.y = -0.25;
     pitBase.receiveShadow = true;
     this.group.add(pitBase);
 
-    // Pit side containment walls (front, back, left, right)
-    const wallSideGeo = new THREE.BoxGeometry(0.65, 0.9, 11.8);
-    const leftWall = new THREE.Mesh(wallSideGeo, pitRimMat);
-    leftWall.position.set(-this.pitHalfWidth, 0.42, 0);
+    const wallSideGeo = new THREE.BoxGeometry(0.75, 0.92, 12.2);
+    const leftWall = new THREE.Mesh(wallSideGeo, concreteMat);
+    leftWall.position.set(-this.pitHalfWidth, 0.44, 0);
     leftWall.castShadow = true;
     leftWall.receiveShadow = true;
 
-    const rightWall = new THREE.Mesh(wallSideGeo, pitRimMat);
-    rightWall.position.set(this.pitHalfWidth, 0.42, 0);
+    const rightWall = new THREE.Mesh(wallSideGeo, concreteMat);
+    rightWall.position.set(this.pitHalfWidth, 0.44, 0);
     rightWall.castShadow = true;
     rightWall.receiveShadow = true;
 
-    const wallFrontGeo = new THREE.BoxGeometry(15.4, 0.45, 0.55);
-    const frontWall = new THREE.Mesh(wallFrontGeo, pitRimMat);
-    frontWall.position.set(0, 0.2, 5.65);
+    const wallFrontGeo = new THREE.BoxGeometry(15.6, 0.42, 0.65);
+    const frontWall = new THREE.Mesh(wallFrontGeo, concreteMat);
+    frontWall.position.set(0, 0.21, 5.75);
     frontWall.receiveShadow = true;
 
-    const backWall = new THREE.Mesh(wallFrontGeo, pitRimMat);
-    backWall.position.set(0, 0.2, -5.65);
+    const backWall = new THREE.Mesh(wallFrontGeo, concreteMat);
+    backWall.position.set(0, 0.21, -5.75);
     backWall.receiveShadow = true;
 
-    this.group.add(leftWall, rightWall, frontWall, backWall);
+    // Yellow/black safety hazard curbs along left and right reaction walls
+    const curbGeo = new THREE.BoxGeometry(0.24, 0.08, 12.22);
+    const curbL = new THREE.Mesh(curbGeo, hazardMat);
+    curbL.position.set(-this.pitHalfWidth, 0.92, 0);
+    const curbR = new THREE.Mesh(curbGeo, hazardMat);
+    curbR.position.set(this.pitHalfWidth, 0.92, 0);
 
-    // Precision displacement ruler strip on front pit lip
+    this.group.add(leftWall, rightWall, frontWall, backWall, curbL, curbR);
+
+    // Precision displacement ruler & identification plaque along front pit lip
     const rulerTex = this.createRulerTexture(labelText, accentColorHex);
     const rulerMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.6, 0.85),
-      new THREE.MeshBasicMaterial({ map: rulerTex, transparent: true }),
+      new THREE.PlaneGeometry(11.6, 0.78),
+      new THREE.MeshStandardMaterial({
+        map: rulerTex,
+        roughness: 0.5,
+        metalness: 0.2,
+      }),
     );
     rulerMesh.rotation.x = -Math.PI / 2;
-    rulerMesh.position.set(0, 0.44, 5.68);
+    rulerMesh.position.set(0, 0.43, 5.75);
     this.group.add(rulerMesh);
 
-    // 2. Moving steel shake platen
+    // 2. Moving Heavy-Steel Bolted Shake Platen
     const platenTex = this.createPlatenGridTexture();
     const platenMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
+      color: 0x4b5563,
       map: platenTex,
-      roughness: 0.35,
-      metalness: 0.82,
+      roughness: 0.42,
+      metalness: 0.78,
     });
-    const platenMesh = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.52, 10.0), platenMat);
+    const platenMesh = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.54, 10.0), platenMat);
     platenMesh.position.y = 0.52;
     platenMesh.castShadow = true;
     platenMesh.receiveShadow = true;
     this.platenGroup.add(platenMesh);
 
-    // Perimeter glowing status LED bar around platen edge
+    // Industrial steel edge trim & subtle corner status beacon blocks
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0x1f2937,
+      roughness: 0.45,
+      metalness: 0.85,
+    });
+    const trimF = new THREE.Mesh(new THREE.BoxGeometry(10.12, 0.14, 0.12), trimMat);
+    trimF.position.set(0, 0.72, 5.02);
+    const trimB = trimF.clone();
+    trimB.position.z = -5.02;
+    this.platenGroup.add(trimF, trimB);
+
     this.ledMat = new THREE.MeshStandardMaterial({
       color: accentColorHex,
       emissive: accentColorHex,
-      emissiveIntensity: 1.1,
-      roughness: 0.2,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
       metalness: 0.2,
     });
-    const ledFront = new THREE.Mesh(new THREE.BoxGeometry(10.08, 0.08, 0.08), this.ledMat);
-    ledFront.position.set(0, 0.72, 5.02);
-    const ledBack = ledFront.clone();
-    ledBack.position.z = -5.02;
-    const ledLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 10.08), this.ledMat);
-    ledLeft.position.set(-5.02, 0.72, 0);
-    const ledRight = ledLeft.clone();
-    ledRight.position.x = 5.02;
-    this.platenGroup.add(ledFront, ledBack, ledLeft, ledRight);
+    for (const sx of [-4.7, 4.7]) {
+      const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.1, 0.16), this.ledMat);
+      beacon.position.set(sx, 0.74, 5.05);
+      this.platenGroup.add(beacon);
+    }
 
-    // Center displacement needle on front edge of moving platen
-    const pointerMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: accentColorHex,
-      emissiveIntensity: 0.8,
-    });
-    const pointer = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 4), pointerMat);
+    // Precision mechanical dial pointer on front platen edge
+    const pointer = new THREE.Mesh(
+      new THREE.ConeGeometry(0.14, 0.34, 4),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.8, roughness: 0.2 }),
+    );
     pointer.rotation.x = Math.PI / 2;
     pointer.position.set(0, 0.52, 5.18);
     this.platenGroup.add(pointer);
 
     this.group.add(this.platenGroup);
 
-    // 3. Four Hydraulic Actuator Pistons (2 left, 2 right)
+    // 3. Four Heavy Industrial Servo-Hydraulic Actuators
     const barrelMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.35,
-      metalness: 0.85,
+      color: 0x2a4365,
+      roughness: 0.38,
+      metalness: 0.75,
     });
     const rodMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.12,
-      metalness: 0.96,
+      color: 0xf1f5f9,
+      roughness: 0.08,
+      metalness: 0.98,
     });
-    const collarMat = new THREE.MeshStandardMaterial({
-      color: accentColorHex,
-      roughness: 0.3,
-      metalness: 0.7,
+    const manifoldMat = new THREE.MeshStandardMaterial({
+      color: 0xb45309,
+      roughness: 0.35,
+      metalness: 0.82,
     });
 
-    const zPositions = [-2.6, 2.6];
+    const zPositions = [-2.7, 2.7];
     for (const side of [-1, 1] as const) {
       for (const z of zPositions) {
-        const barrelLen = 1.65;
+        const barrelLen = 1.7;
         const barrel = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.24, 0.24, barrelLen, 16),
+          new THREE.CylinderGeometry(0.26, 0.26, barrelLen, 18),
           barrelMat,
         );
         barrel.rotation.z = Math.PI / 2;
-        const outerX = side * (this.pitHalfWidth - 0.85);
+        const outerX = side * (this.pitHalfWidth - 0.9);
         barrel.position.set(outerX, 0.52, z);
         barrel.castShadow = true;
         this.group.add(barrel);
 
-        const collar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.28, 0.28, 0.16, 16),
-          collarMat,
-        );
-        collar.rotation.z = Math.PI / 2;
-        collar.position.set(outerX - side * (barrelLen * 0.5), 0.52, z);
-        this.group.add(collar);
+        const manifold = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.42), manifoldMat);
+        manifold.position.set(outerX + side * 0.45, 0.72, z);
+        this.group.add(manifold);
 
-        // Chrome inner rod spans between barrel collar and platen side wall
-        const baseRodLength = Math.abs(outerX - side * this.platenHalfWidth);
         const rodMesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.12, 0.12, 1.0, 14),
+          new THREE.CylinderGeometry(0.115, 0.115, 1.0, 16),
           rodMat,
         );
         rodMesh.rotation.z = Math.PI / 2;
@@ -177,31 +199,26 @@ export class ShakeTable3D {
           zOffset: z,
           outerX,
           rodMesh,
-          baseRodLength,
         });
       }
     }
 
-    // 4. Ground shockwave ring around pit
+    // 4. Subtle seismic pulse indicator ring on pit perimeter
     this.pulseRingMat = new THREE.MeshBasicMaterial({
       color: accentColorHex,
       transparent: true,
-      opacity: 0.0,
+      opacity: 0,
       side: THREE.DoubleSide,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
     });
-    this.pulseRingMesh = new THREE.Mesh(
-      new THREE.RingGeometry(7.8, 8.25, 48),
-      this.pulseRingMat,
-    );
+    this.pulseRingMesh = new THREE.Mesh(new THREE.RingGeometry(8.1, 8.35, 48), this.pulseRingMat);
     this.pulseRingMesh.rotation.x = -Math.PI / 2;
-    this.pulseRingMesh.position.y = 0.04;
+    this.pulseRingMesh.position.y = 0.03;
     this.group.add(this.pulseRingMesh);
   }
 
   public getPlatenSurfaceY(): number {
-    return 0.78;
+    return 0.79;
   }
 
   public update(
@@ -212,39 +229,32 @@ export class ShakeTable3D {
   ): void {
     this.platenGroup.position.x = visualGroundDispX;
 
-    // Update hydraulic piston rods so they bridge platen edge to outer actuator barrel cleanly
     for (let i = 0; i < this.actuators.length; i++) {
       const act = this.actuators[i]!;
       const platenAnchorX = visualGroundDispX + act.side * this.platenHalfWidth;
-      const outerAnchorX = act.outerX;
-      const span = Math.max(0.25, Math.abs(outerAnchorX - platenAnchorX));
-      const midX = 0.5 * (outerAnchorX + platenAnchorX);
-      act.rodMesh.position.x = midX;
+      const span = Math.max(0.25, Math.abs(act.outerX - platenAnchorX));
+      act.rodMesh.position.x = 0.5 * (act.outerX + platenAnchorX);
       act.rodMesh.scale.set(1, span, 1);
     }
 
-    // Update LED trim color to match ASCE structural health
-    let ledHex = 0x22d3ee;
-    let emissiveInt = 1.05;
-    if (asceLevel === 'IO') {
-      ledHex = 0x10b981;
-    } else if (asceLevel === 'LS') {
+    let ledHex = 0x10b981;
+    let emissiveInt = 0.7;
+    if (asceLevel === 'LS') {
       ledHex = 0xf59e0b;
-      emissiveInt = 1.25;
+      emissiveInt = 1.05;
     } else if (asceLevel === 'CP' || asceLevel === 'COLLAPSE') {
       ledHex = 0xef4444;
-      emissiveInt = 1.75;
+      emissiveInt = 1.55;
     }
     this.ledMat.color.setHex(ledHex);
     this.ledMat.emissive.setHex(ledHex);
     this.ledMat.emissiveIntensity = emissiveInt;
 
-    // Shockwave pulse animation driven by instantaneous PGA
     const intensity = Math.min(1.0, Math.abs(groundAccelG) / 0.28);
     this.pulsePhase = (this.pulsePhase + dt * (0.85 + intensity * 1.6)) % 1.0;
-    const scale = 1.0 + this.pulsePhase * 0.45;
+    const scale = 1.0 + this.pulsePhase * 0.36;
     this.pulseRingMesh.scale.set(scale, scale, 1);
-    this.pulseRingMat.opacity = intensity * (1 - this.pulsePhase) * 0.35;
+    this.pulseRingMat.opacity = intensity * (1 - this.pulsePhase) * 0.22;
     this.pulseRingMat.color.setHex(asceLevel === 'COLLAPSE' ? 0xef4444 : 0x38bdf8);
   }
 
@@ -253,11 +263,10 @@ export class ShakeTable3D {
     canvas.width = 512;
     canvas.height = 512;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#1f2937';
+    ctx.fillStyle = '#333b48';
     ctx.fillRect(0, 0, 512, 512);
 
-    // Subtle brushed steel cross-grid and anchor bolts
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
     ctx.lineWidth = 2;
     const step = 64;
     for (let x = 0; x <= 512; x += step) {
@@ -272,11 +281,11 @@ export class ShakeTable3D {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.45)';
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.55)';
     for (let x = step / 2; x < 512; x += step) {
       for (let y = step / 2; y < 512; y += step) {
         ctx.beginPath();
-        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -293,25 +302,25 @@ export class ShakeTable3D {
     canvas.height = 96;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = '#090f1d';
+    ctx.fillStyle = '#141a23';
     ctx.fillRect(0, 0, 1024, 96);
 
     const accent = `#${accentHex.toString(16).padStart(6, '0')}`;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
     ctx.lineWidth = 2;
     for (let i = 0; i <= 40; i++) {
       const x = 64 + (i / 40) * 896;
       const isMajor = i % 5 === 0;
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, isMajor ? 28 : 14);
+      ctx.lineTo(x, isMajor ? 26 : 13);
       ctx.stroke();
     }
 
     ctx.fillStyle = accent;
-    ctx.font = 'bold 26px "JetBrains Mono", monospace';
+    ctx.font = 'bold 24px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(labelText, 512, 68);
+    ctx.fillText(labelText, 512, 66);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
