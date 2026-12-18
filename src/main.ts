@@ -1,10 +1,10 @@
 import {
   Activity,
+  BarChart3,
   Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Download,
   Eye,
   FileText,
@@ -44,10 +44,34 @@ import {
   TowerState,
 } from './physics/types';
 import { CameraPreset } from './scene/CameraRig';
-import { LaboratoryScene } from './scene/LaboratoryScene';
+import { LaboratoryScene, type RendererDiagnostics } from './scene/LaboratoryScene';
 import './styles.css';
 import { exportTelemetryCsv } from './ui/CsvExport';
 import { ModalManager } from './ui/Modals';
+
+interface TestHooksContract {
+  seed: (n: number) => void;
+  setState: (name: string) => Promise<{ state: string }>;
+  setPausedForScreenshot: (paused: boolean) => void;
+  setReducedMotion: (enabled: boolean) => void;
+  hideDebugUi: (hide: boolean) => void;
+}
+
+interface GameDiagnostics {
+  renderer: RendererDiagnostics;
+  simTimeS: number;
+  driftAPct: number;
+  driftBPct: number;
+  asceA: AsceLevel;
+  asceB: AsceLevel;
+}
+
+declare global {
+  interface Window {
+    __THREE_GAME_TEST_HOOKS__?: TestHooksContract;
+    __THREE_GAME_DIAGNOSTICS__?: GameDiagnostics;
+  }
+}
 
 function svgIcon(node: Parameters<typeof createElement>[0]): SVGElement {
   return createElement(node);
@@ -62,6 +86,8 @@ const BASELINE_RETROFIT: RetrofitParams = {
   isolationPeriodS: 2.6,
   crossBracingEnabled: false,
 };
+
+type RailTab = 'retrofit' | 'model' | 'actuator';
 
 class QuakeSimApp {
   private building: BuildingParams = {
@@ -90,6 +116,7 @@ class QuakeSimApp {
   private modeOverlay: 0 | 1 | 2 | 3 = 0;
   private timeScale = 1.0;
   private isPlaying = true;
+  private pausedForScreenshot = false;
 
   private ground = new GroundMotionEngine('mexico-1985', 'E', 1.0);
   private systemA!: StructuralSystem;
@@ -100,7 +127,7 @@ class QuakeSimApp {
   private simTimeS = 0;
   private physicsAccumulator = 0;
   private telemetrySampleAccum = 0;
-  private telemetrySampleRateHz = 50; // 20ms sample interval for crisp FFT up to 25 Hz
+  private telemetrySampleRateHz = 50;
   private telemetryHistory: TelemetryPoint[] = [];
   private groundFftBuf: number[] = [];
   private roofAFftBuf: number[] = [];
@@ -113,15 +140,21 @@ class QuakeSimApp {
 
   // DOM Elements
   private rootEl!: HTMLElement;
+  private hudLayerEl!: HTMLElement;
   private topBarEl!: HTMLElement;
-  private kpiRibbonEl!: HTMLElement;
-  private cameraBarEl!: HTMLElement;
-  private inspectorEl!: HTMLElement;
+  private kpiStripEl!: HTMLElement;
+  private bottomBarEl!: HTMLElement;
+  private leftRailEl!: HTMLElement;
   private reopenBtnEl!: HTMLElement;
-  private dockEl!: HTMLElement;
+  private telemetryDrawerEl!: HTMLElement;
   private telemetryGridEl!: HTMLElement;
+  private telemetryToggleBtn!: HTMLButtonElement;
   private towerATagEl!: HTMLElement;
   private towerBTagEl!: HTMLElement;
+
+  private railTabBtns = new Map<RailTab, HTMLButtonElement>();
+  private railPanes = new Map<RailTab, HTMLElement>();
+  private activeRailTab: RailTab = 'retrofit';
 
   private canvasTime!: HTMLCanvasElement;
   private canvasFft!: HTMLCanvasElement;
@@ -155,8 +188,10 @@ class QuakeSimApp {
   private tmdDampSlider!: HTMLInputElement;
   private tmdDampValEl!: HTMLElement;
   private tmdStatsEl!: HTMLElement;
+  private isoToggle!: HTMLInputElement;
   private isoPeriodSlider!: HTMLInputElement;
   private isoPeriodValEl!: HTMLElement;
+  private braceToggle!: HTMLInputElement;
   private capexReadoutEl!: HTMLElement;
 
   private shakePadEl!: HTMLElement;
@@ -201,8 +236,11 @@ class QuakeSimApp {
     });
 
     this.rebuildSystemsAndReset(true);
-    // Pre-advance 3.0s on first boot so Hero opens mid-shake with live charts & dramatic A/B delta within 3s
-    this.prewarmSimulation(3.0);
+    // Pre-advance 3.2s on first boot so Hero opens mid-shake with live divergence
+    this.prewarmSimulation(3.2, false);
+
+    this.installKeyboardShortcuts();
+    this.installTestHooks();
 
     window.addEventListener('resize', () => this.scene.resize());
     requestAnimationFrame((now) => this.tick(now));
@@ -215,9 +253,13 @@ class QuakeSimApp {
     viewport.className = 'viewport-canvas';
     this.rootEl.appendChild(viewport);
 
-    // 1. Top Command Bar
+    this.hudLayerEl = document.createElement('div');
+    this.hudLayerEl.className = 'hud-layer';
+    this.rootEl.appendChild(this.hudLayerEl);
+
+    // 1. Top Precision Command Rail (36px)
     this.topBarEl = document.createElement('header');
-    this.topBarEl.className = 'top-bar hud-glass';
+    this.topBarEl.className = 'top-bar cad-rail cad-brackets';
 
     const brand = document.createElement('div');
     brand.className = 'brand-group';
@@ -226,7 +268,7 @@ class QuakeSimApp {
     mark.appendChild(svgIcon(Activity));
     const bText = document.createElement('div');
     bText.className = 'brand-text';
-    bText.innerHTML = `<span class="brand-title">QUAKESIM</span><span class="brand-sub">DYNAMICS LAB</span>`;
+    bText.innerHTML = `<span class="brand-title">QUAKESIM</span><span class="brand-sub">CAD LAB</span>`;
     brand.append(mark, bText);
     this.topBarEl.appendChild(brand);
 
@@ -243,7 +285,7 @@ class QuakeSimApp {
     ];
     for (const id of scenarioOrder) {
       const btn = document.createElement('button');
-      btn.className = `pill-btn ${id === this.scenarioId ? 'is-active' : ''}`;
+      btn.className = `cad-btn ${id === this.scenarioId ? 'is-active' : ''}`;
       btn.textContent = SCENARIOS[id].shortName;
       btn.title = SCENARIOS[id].description;
       btn.addEventListener('click', () => this.selectScenario(id));
@@ -257,10 +299,10 @@ class QuakeSimApp {
     // Playback controls
     const playSec = document.createElement('div');
     playSec.className = 'bar-section';
-    this.playPauseBtn = this.makeIconPill(Pause, 'Pause', true, () => this.togglePlay());
-    const resetBtn = this.makeIconPill(RotateCcw, 'Reset', false, () => this.resetSimulation());
-    this.speedBtn = this.makeIconPill(Zap, '1.0×', false, () => this.cycleSpeed());
-    this.splitBtn = this.makeIconPill(Layers, 'A/B', true, () => this.toggleSplitMode());
+    this.playPauseBtn = this.makeIconBtn(Pause, 'Pause', true, () => this.togglePlay());
+    const resetBtn = this.makeIconBtn(RotateCcw, 'Reset', false, () => this.resetSimulation());
+    this.speedBtn = this.makeIconBtn(Zap, '1.0×', false, () => this.cycleSpeed());
+    this.splitBtn = this.makeIconBtn(Layers, 'A/B', true, () => this.toggleSplitMode());
     playSec.append(this.playPauseBtn, resetBtn, this.speedBtn, this.splitBtn);
     this.topBarEl.appendChild(playSec);
 
@@ -269,9 +311,9 @@ class QuakeSimApp {
     // View toggles
     const viewSec = document.createElement('div');
     viewSec.className = 'bar-section';
-    this.xrayBtn = this.makeIconPill(Eye, 'X-Ray', false, () => this.toggleXray());
-    this.modeBtn = this.makeIconPill(Activity, 'Modes', false, () => this.cycleModeOverlay());
-    this.audioBtn = this.makeIconPill(VolumeX, 'Audio', false, () => this.toggleAudio());
+    this.xrayBtn = this.makeIconBtn(Eye, 'X-Ray', false, () => this.toggleXray());
+    this.modeBtn = this.makeIconBtn(Activity, 'Modes', false, () => this.cycleModeOverlay());
+    this.audioBtn = this.makeIconBtn(VolumeX, 'Audio', false, () => this.toggleAudio());
     viewSec.append(this.xrayBtn, this.modeBtn, this.audioBtn);
     this.topBarEl.appendChild(viewSec);
 
@@ -280,56 +322,65 @@ class QuakeSimApp {
     // Modals & export
     const actionSec = document.createElement('div');
     actionSec.className = 'bar-section';
-    const challengeBtn = this.makeIconPill(Trophy, 'Challenge', false, () =>
+    const challengeBtn = this.makeIconBtn(Trophy, 'Challenge', false, () =>
       this.modals.openChallengeMode(),
     );
     challengeBtn.classList.add('is-accent');
-    const verifyBtn = this.makeIconPill(ShieldCheck, 'Verify Math', false, () =>
+    const verifyBtn = this.makeIconBtn(ShieldCheck, 'Verify', false, () =>
       this.modals.openVerifyMath(),
     );
-    const reportBtn = this.makeIconPill(FileText, 'Report', false, () =>
+    const reportBtn = this.makeIconBtn(FileText, 'Report', false, () =>
       this.modals.openEngineeringReport(),
     );
-    const csvBtn = this.makeIconPill(Download, 'CSV', false, () =>
+    const csvBtn = this.makeIconBtn(Download, 'CSV', false, () =>
       exportTelemetryCsv(this.scenarioId, this.telemetryHistory),
     );
     actionSec.append(challengeBtn, verifyBtn, reportBtn, csvBtn);
     this.topBarEl.appendChild(actionSec);
 
-    this.rootEl.appendChild(this.topBarEl);
+    this.hudLayerEl.appendChild(this.topBarEl);
 
-    // 2. Floating Live Delta KPI Ribbon
-    this.kpiRibbonEl = document.createElement('div');
-    this.kpiRibbonEl.className = 'kpi-ribbon hud-glass';
-    this.kpiRibbonEl.innerHTML = `
-      <div class="kpi-item"><span class="kpi-lbl">Peak Drift Δ</span><span class="kpi-val is-good" data-kpi="drift-delta">0%</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">Roof Accel Δ</span><span class="kpi-val is-cyan" data-kpi="accel-delta">0%</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">TMD Dissipated</span><span class="kpi-val is-warn" data-kpi="tmd-energy">0 kJ</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">Mode 1 (f₁ / T₁)</span><span class="kpi-val" data-kpi="modal">0.72 Hz</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">Clock · PGA</span><span class="kpi-val" data-kpi="clock">0.0 s</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">Tower A · Baseline</span><span class="asce-pill asce-IO" data-kpi="asce-a">IO · 0.00%</span></div>
-      <div class="kpi-item"><span class="kpi-lbl">Tower B · Retrofit</span><span class="asce-pill asce-IO" data-kpi="asce-b">IO · 0.00%</span></div>
+    // 2. Top-Right Floating Tabular Monospace Telemetry Strip
+    this.kpiStripEl = document.createElement('div');
+    this.kpiStripEl.className = 'kpi-strip cad-rail';
+    this.kpiStripEl.innerHTML = `
+      <div class="kpi-cell"><span class="kpi-lbl">Drift Δ</span><span class="kpi-val is-good" data-kpi="drift-delta">0%</span></div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-cell"><span class="kpi-lbl">Accel Δ</span><span class="kpi-val is-cyan" data-kpi="accel-delta">0%</span></div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-cell"><span class="kpi-lbl">TMD</span><span class="kpi-val is-warn" data-kpi="tmd-energy">0 kJ</span></div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-cell"><span class="kpi-lbl">Mode 1</span><span class="kpi-val kpi-wide" data-kpi="modal">0.72 Hz · 1.39 s</span></div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-cell"><span class="kpi-lbl">Run</span><span class="kpi-val kpi-clock" data-kpi="clock">0.0 s · 0.00g</span></div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-cell"><span class="kpi-lbl">A</span><span class="asce-tag asce-IO" data-kpi="asce-a">IO 0.00%</span></div>
+      <div class="kpi-cell"><span class="kpi-lbl">B</span><span class="asce-tag asce-IO" data-kpi="asce-b">IO 0.00%</span></div>
     `;
-    this.kpiDriftDeltaEl = this.kpiRibbonEl.querySelector('[data-kpi="drift-delta"]')!;
-    this.kpiAccelDeltaEl = this.kpiRibbonEl.querySelector('[data-kpi="accel-delta"]')!;
-    this.kpiTmdEnergyEl = this.kpiRibbonEl.querySelector('[data-kpi="tmd-energy"]')!;
-    this.kpiModalEl = this.kpiRibbonEl.querySelector('[data-kpi="modal"]')!;
-    this.kpiClockEl = this.kpiRibbonEl.querySelector('[data-kpi="clock"]')!;
-    this.kpiAsceAEl = this.kpiRibbonEl.querySelector('[data-kpi="asce-a"]')!;
-    this.kpiAsceBEl = this.kpiRibbonEl.querySelector('[data-kpi="asce-b"]')!;
-    this.rootEl.appendChild(this.kpiRibbonEl);
+    this.kpiDriftDeltaEl = this.kpiStripEl.querySelector('[data-kpi="drift-delta"]')!;
+    this.kpiAccelDeltaEl = this.kpiStripEl.querySelector('[data-kpi="accel-delta"]')!;
+    this.kpiTmdEnergyEl = this.kpiStripEl.querySelector('[data-kpi="tmd-energy"]')!;
+    this.kpiModalEl = this.kpiStripEl.querySelector('[data-kpi="modal"]')!;
+    this.kpiClockEl = this.kpiStripEl.querySelector('[data-kpi="clock"]')!;
+    this.kpiAsceAEl = this.kpiStripEl.querySelector('[data-kpi="asce-a"]')!;
+    this.kpiAsceBEl = this.kpiStripEl.querySelector('[data-kpi="asce-b"]')!;
+    this.hudLayerEl.appendChild(this.kpiStripEl);
 
-    // 3. Camera Preset Bar
-    this.cameraBarEl = document.createElement('div');
-    this.cameraBarEl.className = 'camera-bar';
-    const camWrap = document.createElement('div');
-    camWrap.className = 'camera-pill-wrap hud-glass';
+    // 3. Left Collapsible Floating CAD Parameter Rail
+    this.buildLeftRail();
+
+    // 4. Collapsible Bottom Telemetry Plots Drawer (collapsed by default for >=85% 3D viewport)
+    this.buildTelemetryDrawer();
+
+    // 5. Bottom Unified Camera & Telemetry Rail
+    this.bottomBarEl = document.createElement('nav');
+    this.bottomBarEl.className = 'bottom-bar cad-rail cad-brackets';
+    this.bottomBarEl.setAttribute('aria-label', 'Camera and Telemetry Controls');
+
     const camIcon = svgIcon(Camera);
-    camIcon.style.width = '13px';
-    camIcon.style.height = '13px';
-    camIcon.style.color = '#22d3ee';
-    camIcon.style.margin = '0 4px';
-    camWrap.appendChild(camIcon);
+    camIcon.classList.add('cam-icon');
+    camIcon.setAttribute('aria-hidden', 'true');
+    this.bottomBarEl.appendChild(camIcon);
 
     const presets: Array<[CameraPreset, string]> = [
       ['overview', 'Overview'],
@@ -340,79 +391,185 @@ class QuakeSimApp {
     ];
     for (const [preset, label] of presets) {
       const btn = document.createElement('button');
-      btn.className = `pill-btn ${preset === 'overview' ? 'is-active' : ''}`;
+      btn.className = `cad-btn ${preset === 'overview' ? 'is-active' : ''}`;
       btn.textContent = label;
       btn.addEventListener('click', () => this.selectCameraPreset(preset));
       this.cameraBtns.set(preset, btn);
-      camWrap.appendChild(btn);
+      this.bottomBarEl.appendChild(btn);
     }
-    this.cameraBarEl.appendChild(camWrap);
-    this.rootEl.appendChild(this.cameraBarEl);
 
-    // 4. Collapsible Left Engineering Inspector
-    this.buildLeftInspector();
+    this.bottomBarEl.appendChild(this.makeDivider());
 
-    // 5. Collapsible Bottom Telemetry Dock
-    this.buildTelemetryDock();
+    this.telemetryToggleBtn = this.makeIconBtn(BarChart3, 'Telemetry', false, () =>
+      this.setTelemetryExpanded(this.telemetryDrawerEl.classList.contains('is-collapsed')),
+    );
+    this.bottomBarEl.appendChild(this.telemetryToggleBtn);
 
-    // 6. Floating 3D Tower HUD Badges
+    this.hudLayerEl.appendChild(this.bottomBarEl);
+
+    // 6. Projected 3D Tower HUD Badges
     this.towerATagEl = document.createElement('div');
     this.towerATagEl.className = 'tower-tag';
     this.towerBTagEl = document.createElement('div');
     this.towerBTagEl.className = 'tower-tag';
-    this.rootEl.append(this.towerATagEl, this.towerBTagEl);
+    this.hudLayerEl.append(this.towerATagEl, this.towerBTagEl);
   }
 
-  private buildLeftInspector(): void {
+  private buildLeftRail(): void {
     this.reopenBtnEl = document.createElement('button');
-    this.reopenBtnEl.className = 'inspector-reopen-btn hud-glass';
-    this.reopenBtnEl.title = 'Expand Engineering Inspector';
+    this.reopenBtnEl.className = 'rail-reopen-btn cad-rail cad-brackets';
+    this.reopenBtnEl.title = 'Expand CAD Inspector [H]';
+    this.reopenBtnEl.setAttribute('aria-label', 'Expand CAD Inspector');
     this.reopenBtnEl.appendChild(svgIcon(ChevronRight));
+    const reopenLbl = document.createElement('span');
+    reopenLbl.textContent = 'Design';
+    this.reopenBtnEl.appendChild(reopenLbl);
     this.reopenBtnEl.addEventListener('click', () => this.setInspectorCollapsed(false));
-    this.rootEl.appendChild(this.reopenBtnEl);
+    this.hudLayerEl.appendChild(this.reopenBtnEl);
 
-    this.inspectorEl = document.createElement('aside');
-    this.inspectorEl.className = 'left-inspector hud-glass';
+    this.leftRailEl = document.createElement('aside');
+    this.leftRailEl.className = 'left-rail cad-rail cad-brackets';
 
     const header = document.createElement('div');
-    header.className = 'panel-header';
+    header.className = 'rail-header';
     const title = document.createElement('div');
-    title.className = 'panel-title';
+    title.className = 'rail-title';
     title.appendChild(svgIcon(Sliders));
-    title.append('Engineering Inspector');
+    title.append('Design Rail');
+
+    this.capexReadoutEl = document.createElement('span');
+    this.capexReadoutEl.className = 'rail-capex';
+    this.capexReadoutEl.textContent = '$652k';
+
     const collapseBtn = document.createElement('button');
-    collapseBtn.className = 'collapse-btn';
-    collapseBtn.title = 'Collapse Inspector';
+    collapseBtn.className = 'icon-ctrl-btn';
+    collapseBtn.title = 'Collapse Rail [H]';
+    collapseBtn.setAttribute('aria-label', 'Collapse Design Rail');
     collapseBtn.appendChild(svgIcon(ChevronLeft));
     collapseBtn.addEventListener('click', () => this.setInspectorCollapsed(true));
-    header.append(title, collapseBtn);
-    this.inspectorEl.appendChild(header);
+    header.append(title, this.capexReadoutEl, collapseBtn);
+    this.leftRailEl.appendChild(header);
 
-    const scroll = document.createElement('div');
-    scroll.className = 'inspector-scroll';
+    // Compact 3-tab selector (eliminates card stacking & scrolling)
+    const tabsBar = document.createElement('div');
+    tabsBar.className = 'rail-tabs';
+    const tabs: Array<[RailTab, string]> = [
+      ['retrofit', 'Retrofit'],
+      ['model', 'Structure'],
+      ['actuator', 'Actuator'],
+    ];
+    for (const [id, label] of tabs) {
+      const btn = document.createElement('button');
+      btn.className = `rail-tab ${id === this.activeRailTab ? 'is-active' : ''}`;
+      btn.textContent = label;
+      btn.addEventListener('click', () => this.selectRailTab(id));
+      this.railTabBtns.set(id, btn);
+      tabsBar.appendChild(btn);
+    }
+    this.leftRailEl.appendChild(tabsBar);
 
-    // Section A: Building & Soil
-    const secStruct = document.createElement('div');
-    secStruct.className = 'section-card';
-    secStruct.innerHTML = `<div class="section-heading"><span>Structure &amp; Soil</span></div>`;
+    // Pane 1: Tower B Retrofit Designer (Default active tab)
+    const paneRetro = document.createElement('div');
+    paneRetro.className = 'rail-pane';
 
-    // Stories
-    const rStories = this.makeRangeRow('Stories', '8 F', 2, 12, 1, 8, (v) => {
+    const tmdTog = this.makeToggleRow('Tuned Mass Damper', this.retrofit.tmdEnabled, (checked) => {
+      this.retrofit.tmdEnabled = checked;
+      this.rebuildSystemsAndReset(true);
+    });
+    this.tmdToggle = tmdTog.input;
+    paneRetro.appendChild(tmdTog.row);
+
+    const rTmdMass = this.makeRangeRow('Mass Ratio μ', '6.0%', 1, 10, 0.5, 6.0, (v) => {
+      this.retrofit.tmdMassRatio = v / 100;
+      this.tmdMassValEl.textContent = `${v.toFixed(1)}%`;
+      this.rebuildSystemsAndReset(true);
+    });
+    this.tmdMassSlider = rTmdMass.input;
+    this.tmdMassValEl = rTmdMass.valEl;
+    paneRetro.appendChild(rTmdMass.row);
+
+    const autoTuneBtn = document.createElement('button');
+    autoTuneBtn.className = 'btn btn-autotune';
+    autoTuneBtn.textContent = 'Auto-Tune Den Hartog';
+    autoTuneBtn.addEventListener('click', () => this.autoTuneDenHartog());
+    paneRetro.appendChild(autoTuneBtn);
+
+    const rTmdTune = this.makeRangeRow('Freq. Mistune', '1.00×', 0.5, 1.5, 0.02, 1.0, (v) => {
+      this.retrofit.tmdTuningScale = v;
+      this.tmdTuneValEl.textContent = `${v.toFixed(2)}×`;
+      this.rebuildSystemsAndReset(false);
+    });
+    this.tmdTuneSlider = rTmdTune.input;
+    this.tmdTuneValEl = rTmdTune.valEl;
+    paneRetro.appendChild(rTmdTune.row);
+
+    const rTmdDamp = this.makeRangeRow('Damper Damping', '1.00×', 0.2, 2.5, 0.05, 1.0, (v) => {
+      this.retrofit.tmdDampingScale = v;
+      this.tmdDampValEl.textContent = `${v.toFixed(2)}×`;
+      this.rebuildSystemsAndReset(false);
+    });
+    this.tmdDampSlider = rTmdDamp.input;
+    this.tmdDampValEl = rTmdDamp.valEl;
+    paneRetro.appendChild(rTmdDamp.row);
+
+    this.tmdStatsEl = document.createElement('div');
+    this.tmdStatsEl.className = 'tmd-readout-row';
+    paneRetro.appendChild(this.tmdStatsEl);
+
+    const isoTog = this.makeToggleRow(
+      'Base Isolation',
+      this.retrofit.baseIsolationEnabled,
+      (checked) => {
+        this.retrofit.baseIsolationEnabled = checked;
+        this.rebuildSystemsAndReset(true);
+      },
+    );
+    this.isoToggle = isoTog.input;
+    paneRetro.appendChild(isoTog.row);
+
+    const rIsoP = this.makeRangeRow('Isolated Period T_iso', '2.6 s', 1.6, 3.6, 0.1, 2.6, (v) => {
+      this.retrofit.isolationPeriodS = v;
+      this.isoPeriodValEl.textContent = `${v.toFixed(1)} s`;
+      this.rebuildSystemsAndReset(true);
+    });
+    this.isoPeriodSlider = rIsoP.input;
+    this.isoPeriodValEl = rIsoP.valEl;
+    paneRetro.appendChild(rIsoP.row);
+
+    paneRetro.appendChild(this.makeHairlineRule());
+
+    const braceTog = this.makeToggleRow(
+      'Steel X-Bracing',
+      this.retrofit.crossBracingEnabled,
+      (checked) => {
+        this.retrofit.crossBracingEnabled = checked;
+        this.rebuildSystemsAndReset(true);
+      },
+    );
+    this.braceToggle = braceTog.input;
+    paneRetro.appendChild(braceTog.row);
+
+    this.railPanes.set('retrofit', paneRetro);
+    this.leftRailEl.appendChild(paneRetro);
+
+    // Pane 2: Structure & Kanai-Tajimi Soil Model
+    const paneModel = document.createElement('div');
+    paneModel.className = 'rail-pane is-hidden';
+
+    const rStories = this.makeRangeRow('Stories', '8 F (28m)', 2, 12, 1, 8, (v) => {
       this.building.stories = v;
       this.storiesValEl.textContent = `${v} F (${(v * this.building.storyHeightM).toFixed(0)}m)`;
       this.rebuildSystemsAndReset(true);
     });
     this.storiesSlider = rStories.input;
     this.storiesValEl = rStories.valEl;
-    this.storiesValEl.textContent = '8 F (28m)';
-    secStruct.appendChild(rStories.row);
+    paneModel.appendChild(rStories.row);
 
-    // Material
     const matRow = document.createElement('div');
     matRow.className = 'control-row';
-    matRow.innerHTML = `<div class="control-label"><span>Structural System</span></div>`;
+    matRow.innerHTML = `<div class="control-label"><span>Lateral System</span></div>`;
     this.materialSelect = document.createElement('select');
-    this.materialSelect.className = 'hud-select';
+    this.materialSelect.className = 'cad-select';
     for (const mat of Object.values(MATERIALS)) {
       const opt = document.createElement('option');
       opt.value = mat.id;
@@ -429,9 +586,8 @@ class QuakeSimApp {
       this.rebuildSystemsAndReset(true);
     });
     matRow.appendChild(this.materialSelect);
-    secStruct.appendChild(matRow);
+    paneModel.appendChild(matRow);
 
-    // Damping
     const rDamp = this.makeRangeRow('Inherent Damping ζ', '2.0%', 0, 10, 0.5, 2.0, (v) => {
       this.building.dampingRatio = v / 100;
       this.dampingValEl.textContent = `${v.toFixed(1)}%`;
@@ -439,14 +595,15 @@ class QuakeSimApp {
     });
     this.dampingSlider = rDamp.input;
     this.dampingValEl = rDamp.valEl;
-    secStruct.appendChild(rDamp.row);
+    paneModel.appendChild(rDamp.row);
 
-    // Soil Class
+    paneModel.appendChild(this.makeHairlineRule());
+
     const soilRow = document.createElement('div');
     soilRow.className = 'control-row';
     soilRow.innerHTML = `<div class="control-label"><span>Kanai-Tajimi Soil Site</span></div>`;
     this.soilSelect = document.createElement('select');
-    this.soilSelect.className = 'hud-select';
+    this.soilSelect.className = 'cad-select';
     for (const soil of Object.values(SOIL_CLASSES)) {
       const opt = document.createElement('option');
       opt.value = soil.id;
@@ -460,9 +617,8 @@ class QuakeSimApp {
       this.resetSimulation();
     });
     soilRow.appendChild(this.soilSelect);
-    secStruct.appendChild(soilRow);
+    paneModel.appendChild(soilRow);
 
-    // Excitation Intensity
     const rInt = this.makeRangeRow('Excitation Scale', '1.00×', 0.3, 2.0, 0.05, 1.0, (v) => {
       this.intensity = v;
       this.intensityValEl.textContent = `${v.toFixed(2)}×`;
@@ -471,123 +627,46 @@ class QuakeSimApp {
     });
     this.intensitySlider = rInt.input;
     this.intensityValEl = rInt.valEl;
-    secStruct.appendChild(rInt.row);
+    paneModel.appendChild(rInt.row);
 
-    scroll.appendChild(secStruct);
+    this.railPanes.set('model', paneModel);
+    this.leftRailEl.appendChild(paneModel);
 
-    // Section B: Tower B Retrofit Designer
-    const secRetro = document.createElement('div');
-    secRetro.className = 'section-card';
-    secRetro.innerHTML = `
-      <div class="section-heading">
-        <span>Tower B Retrofit</span>
-        <span class="mono" data-capex="$580k">$580k</span>
-      </div>
-    `;
-    this.capexReadoutEl = secRetro.querySelector('[data-capex]')!;
+    // Pane 3: Manual Shake Actuator
+    const paneActuator = document.createElement('div');
+    paneActuator.className = 'rail-pane is-hidden';
 
-    // TMD Toggle
-    const tmdTog = this.makeToggleRow('Tuned Mass Damper (TMD)', this.retrofit.tmdEnabled, (checked) => {
-      this.retrofit.tmdEnabled = checked;
-      this.rebuildSystemsAndReset(true);
-    });
-    this.tmdToggle = tmdTog.input;
-    secRetro.appendChild(tmdTog.row);
-
-    const rTmdMass = this.makeRangeRow('TMD Mass Ratio μ', '6.0%', 1, 10, 0.5, 6.0, (v) => {
-      this.retrofit.tmdMassRatio = v / 100;
-      this.tmdMassValEl.textContent = `${v.toFixed(1)}%`;
-      this.rebuildSystemsAndReset(true);
-    });
-    this.tmdMassSlider = rTmdMass.input;
-    this.tmdMassValEl = rTmdMass.valEl;
-    secRetro.appendChild(rTmdMass.row);
-
-    const autoTuneBtn = document.createElement('button');
-    autoTuneBtn.className = 'btn btn-autotune';
-    autoTuneBtn.textContent = 'Auto-Tune Den Hartog Optimal';
-    autoTuneBtn.addEventListener('click', () => this.autoTuneDenHartog());
-    secRetro.appendChild(autoTuneBtn);
-
-    const rTmdTune = this.makeRangeRow('Frequency Mistune', '1.00×', 0.5, 1.5, 0.02, 1.0, (v) => {
-      this.retrofit.tmdTuningScale = v;
-      this.tmdTuneValEl.textContent = `${v.toFixed(2)}×`;
-      this.rebuildSystemsAndReset(false);
-    });
-    this.tmdTuneSlider = rTmdTune.input;
-    this.tmdTuneValEl = rTmdTune.valEl;
-    secRetro.appendChild(rTmdTune.row);
-
-    const rTmdDamp = this.makeRangeRow('Damper Damping Scale', '1.00×', 0.2, 2.5, 0.05, 1.0, (v) => {
-      this.retrofit.tmdDampingScale = v;
-      this.tmdDampValEl.textContent = `${v.toFixed(2)}×`;
-      this.rebuildSystemsAndReset(false);
-    });
-    this.tmdDampSlider = rTmdDamp.input;
-    this.tmdDampValEl = rTmdDamp.valEl;
-    secRetro.appendChild(rTmdDamp.row);
-
-    this.tmdStatsEl = document.createElement('div');
-    this.tmdStatsEl.className = 'tmd-stats-mini';
-    secRetro.appendChild(this.tmdStatsEl);
-
-    // Base Isolation Toggle
-    const isoTog = this.makeToggleRow(
-      'Lead-Rubber Base Isolation',
-      this.retrofit.baseIsolationEnabled,
-      (checked) => {
-        this.retrofit.baseIsolationEnabled = checked;
-        this.rebuildSystemsAndReset(true);
-      },
-    );
-    secRetro.appendChild(isoTog.row);
-
-    const rIsoP = this.makeRangeRow('Isolated Period T_iso', '2.6 s', 1.6, 3.6, 0.1, 2.6, (v) => {
-      this.retrofit.isolationPeriodS = v;
-      this.isoPeriodValEl.textContent = `${v.toFixed(1)} s`;
-      this.rebuildSystemsAndReset(true);
-    });
-    this.isoPeriodSlider = rIsoP.input;
-    this.isoPeriodValEl = rIsoP.valEl;
-    secRetro.appendChild(rIsoP.row);
-
-    // Cross-Bracing Toggle
-    const braceTog = this.makeToggleRow(
-      'Steel X-Bracing / Shear',
-      this.retrofit.crossBracingEnabled,
-      (checked) => {
-        this.retrofit.crossBracingEnabled = checked;
-        this.rebuildSystemsAndReset(true);
-      },
-    );
-    secRetro.appendChild(braceTog.row);
-
-    scroll.appendChild(secRetro);
-
-    // Section C: Interactive Manual Shake Pad
-    const secPad = document.createElement('div');
-    secPad.className = 'section-card';
-    secPad.innerHTML = `<div class="section-heading"><span>Manual Shake Actuator</span></div>`;
+    const actHdr = document.createElement('div');
+    actHdr.className = 'control-label';
+    actHdr.innerHTML = `<span>Hydraulic Shake Actuator</span><strong>LIVE</strong>`;
+    paneActuator.appendChild(actHdr);
 
     this.shakePadEl = document.createElement('div');
     this.shakePadEl.className = 'shake-pad';
     this.shakePadEl.innerHTML = `
       <div class="shake-pad-center"></div>
       <div class="shake-pad-knob"></div>
-      <span class="shake-pad-hint">DRAG HORIZONTALLY TO SHAKE</span>
+      <span class="shake-pad-hint">DRAG HORIZONTALLY</span>
     `;
     this.shakeKnobEl = this.shakePadEl.querySelector('.shake-pad-knob')!;
     this.setupManualShakePad();
-    secPad.appendChild(this.shakePadEl);
-    scroll.appendChild(secPad);
+    paneActuator.appendChild(this.shakePadEl);
 
-    this.inspectorEl.appendChild(scroll);
-    this.rootEl.appendChild(this.inspectorEl);
+    const note = document.createElement('p');
+    note.className = 'actuator-note';
+    note.textContent =
+      'Dragging switches to Manual excitation and drives both servo-hydraulic tables in real time through the Kanai-Tajimi soil filter.';
+    paneActuator.appendChild(note);
+
+    this.railPanes.set('actuator', paneActuator);
+    this.leftRailEl.appendChild(paneActuator);
+
+    this.hudLayerEl.appendChild(this.leftRailEl);
   }
 
-  private buildTelemetryDock(): void {
-    this.dockEl = document.createElement('section');
-    this.dockEl.className = 'telemetry-dock hud-glass';
+  private buildTelemetryDrawer(): void {
+    this.telemetryDrawerEl = document.createElement('section');
+    this.telemetryDrawerEl.className = 'telemetry-drawer cad-rail cad-brackets is-collapsed';
 
     const header = document.createElement('div');
     header.className = 'dock-header';
@@ -610,26 +689,20 @@ class QuakeSimApp {
         header.querySelectorAll('.dock-tab').forEach((el) => el.classList.remove('is-active'));
         btn.classList.add('is-active');
         this.updateChartGridVisibility();
+        this.renderVisibleCharts();
       });
       titleWrap.appendChild(btn);
     }
 
     const collapseDockBtn = document.createElement('button');
-    collapseDockBtn.className = 'collapse-btn';
-    collapseDockBtn.title = 'Toggle Telemetry Dock';
-    const iconDown = svgIcon(ChevronDown);
-    const iconUp = svgIcon(ChevronUp);
-    iconUp.style.display = 'none';
-    collapseDockBtn.append(iconDown, iconUp);
-    collapseDockBtn.addEventListener('click', () => {
-      const collapsed = this.dockEl.classList.toggle('is-collapsed');
-      this.cameraBarEl.classList.toggle('dock-collapsed', collapsed);
-      iconDown.style.display = collapsed ? 'none' : 'block';
-      iconUp.style.display = collapsed ? 'block' : 'none';
-    });
+    collapseDockBtn.className = 'icon-ctrl-btn';
+    collapseDockBtn.title = 'Collapse Telemetry Plots [T]';
+    collapseDockBtn.setAttribute('aria-label', 'Collapse Telemetry Plots');
+    collapseDockBtn.appendChild(svgIcon(ChevronDown));
+    collapseDockBtn.addEventListener('click', () => this.setTelemetryExpanded(false));
 
     header.append(titleWrap, collapseDockBtn);
-    this.dockEl.appendChild(header);
+    this.telemetryDrawerEl.appendChild(header);
 
     this.telemetryGridEl = document.createElement('div');
     this.telemetryGridEl.className = 'telemetry-grid';
@@ -649,8 +722,26 @@ class QuakeSimApp {
     this.canvasDrift = mkSlot('drift');
     this.canvasHyst = mkSlot('hyst');
 
-    this.dockEl.appendChild(this.telemetryGridEl);
-    this.rootEl.appendChild(this.dockEl);
+    this.telemetryDrawerEl.appendChild(this.telemetryGridEl);
+    this.hudLayerEl.appendChild(this.telemetryDrawerEl);
+  }
+
+  private selectRailTab(tab: RailTab): void {
+    this.activeRailTab = tab;
+    for (const [id, btn] of this.railTabBtns) {
+      btn.classList.toggle('is-active', id === tab);
+    }
+    for (const [id, pane] of this.railPanes) {
+      pane.classList.toggle('is-hidden', id !== tab);
+    }
+  }
+
+  private setTelemetryExpanded(expanded: boolean): void {
+    this.telemetryDrawerEl.classList.toggle('is-collapsed', !expanded);
+    this.telemetryToggleBtn.classList.toggle('is-active', expanded);
+    if (expanded) {
+      this.renderVisibleCharts();
+    }
   }
 
   private updateChartGridVisibility(): void {
@@ -698,14 +789,13 @@ class QuakeSimApp {
     };
     this.shakePadEl.addEventListener('pointerup', endDrag);
     this.shakePadEl.addEventListener('pointercancel', endDrag);
+    this.shakePadEl.addEventListener('lostpointercapture', endDrag);
   }
 
   private setInspectorCollapsed(collapsed: boolean): void {
-    this.inspectorEl.classList.toggle('is-collapsed', collapsed);
+    this.leftRailEl.classList.toggle('is-collapsed', collapsed);
     this.reopenBtnEl.classList.toggle('is-visible', collapsed);
-    this.kpiRibbonEl.classList.toggle('inspector-collapsed', collapsed);
-    this.cameraBarEl.classList.toggle('inspector-collapsed', collapsed);
-    this.dockEl.classList.toggle('inspector-collapsed', collapsed);
+    this.telemetryDrawerEl.classList.toggle('inspector-collapsed', collapsed);
   }
 
   private makeDivider(): HTMLElement {
@@ -714,14 +804,20 @@ class QuakeSimApp {
     return d;
   }
 
-  private makeIconPill(
+  private makeHairlineRule(): HTMLElement {
+    const r = document.createElement('div');
+    r.className = 'hairline-rule';
+    return r;
+  }
+
+  private makeIconBtn(
     iconNode: Parameters<typeof createElement>[0],
     label: string,
     active: boolean,
     onClick: () => void,
   ): HTMLButtonElement {
     const btn = document.createElement('button');
-    btn.className = `pill-btn ${active ? 'is-active' : ''}`;
+    btn.className = `cad-btn ${active ? 'is-active' : ''}`;
     btn.appendChild(svgIcon(iconNode));
     const span = document.createElement('span');
     span.textContent = label;
@@ -791,7 +887,6 @@ class QuakeSimApp {
       btn.classList.toggle('is-active', key === id);
     }
 
-    // Automatically match authentic reference soil for historic scenarios
     if (id === 'mexico-1985') {
       this.soilClass = 'E';
     } else if (id === 'kobe-1995' || id === 'el-centro-1940' || id === 'tohoku-2011') {
@@ -802,14 +897,14 @@ class QuakeSimApp {
     this.ground.configure(this.scenarioId, this.soilClass, this.intensity);
     this.ground.resetManual();
     this.resetSimulation();
-    if (!this.isPlaying) this.togglePlay();
+    if (!this.isPlaying && !this.pausedForScreenshot) this.togglePlay();
   }
 
-  private selectCameraPreset(preset: CameraPreset): void {
+  private selectCameraPreset(preset: CameraPreset, immediate = false): void {
     for (const [key, btn] of this.cameraBtns) {
       btn.classList.toggle('is-active', key === preset);
     }
-    this.scene.setCameraPreset(preset);
+    this.scene.setCameraPreset(preset, immediate);
   }
 
   private togglePlay(): void {
@@ -836,9 +931,13 @@ class QuakeSimApp {
   }
 
   private toggleXray(): void {
-    this.xrayMode = !this.xrayMode;
-    this.xrayBtn.classList.toggle('is-active', this.xrayMode);
-    this.scene.setXrayMode(this.xrayMode);
+    this.setXrayState(!this.xrayMode);
+  }
+
+  private setXrayState(enabled: boolean): void {
+    this.xrayMode = enabled;
+    this.xrayBtn.classList.toggle('is-active', enabled);
+    this.scene.setXrayMode(enabled);
   }
 
   private cycleModeOverlay(): void {
@@ -876,7 +975,13 @@ class QuakeSimApp {
     this.soilClass = mission.soilClass;
     this.intensity = mission.intensity;
 
-    // Sync inspector controls
+    this.syncControlsToState();
+    this.ground.configure(this.scenarioId, this.soilClass, this.intensity);
+    this.rebuildSystemsAndReset(true);
+    if (!this.isPlaying) this.togglePlay();
+  }
+
+  private syncControlsToState(): void {
     this.storiesSlider.value = String(this.building.stories);
     this.storiesValEl.textContent = `${this.building.stories} F (${(this.building.stories * this.building.storyHeightM).toFixed(0)}m)`;
     this.materialSelect.value = this.building.material;
@@ -886,13 +991,21 @@ class QuakeSimApp {
     this.intensitySlider.value = String(this.intensity);
     this.intensityValEl.textContent = `${this.intensity.toFixed(2)}×`;
 
+    this.tmdToggle.checked = this.retrofit.tmdEnabled;
+    this.tmdMassSlider.value = String(this.retrofit.tmdMassRatio * 100);
+    this.tmdMassValEl.textContent = `${(this.retrofit.tmdMassRatio * 100).toFixed(1)}%`;
+    this.tmdTuneSlider.value = String(this.retrofit.tmdTuningScale);
+    this.tmdTuneValEl.textContent = `${this.retrofit.tmdTuningScale.toFixed(2)}×`;
+    this.tmdDampSlider.value = String(this.retrofit.tmdDampingScale);
+    this.tmdDampValEl.textContent = `${this.retrofit.tmdDampingScale.toFixed(2)}×`;
+    this.isoToggle.checked = this.retrofit.baseIsolationEnabled;
+    this.isoPeriodSlider.value = String(this.retrofit.isolationPeriodS);
+    this.isoPeriodValEl.textContent = `${this.retrofit.isolationPeriodS.toFixed(1)} s`;
+    this.braceToggle.checked = this.retrofit.crossBracingEnabled;
+
     for (const [key, btn] of this.scenarioBtns) {
       btn.classList.toggle('is-active', key === this.scenarioId);
     }
-
-    this.ground.configure(this.scenarioId, this.soilClass, this.intensity);
-    this.rebuildSystemsAndReset(true);
-    if (!this.isPlaying) this.togglePlay();
   }
 
   private rebuildSystemsAndReset(rebuildMesh: boolean): void {
@@ -902,7 +1015,7 @@ class QuakeSimApp {
     const tmd = this.systemB.tmd;
     this.tmdStatsEl.innerHTML = `
       <div>Mass<strong>${(tmd.massKg / 1000).toFixed(1)} t</strong></div>
-      <div>f_d / opt<strong>${tmd.freqHz.toFixed(2)} Hz</strong></div>
+      <div>f_d opt<strong>${tmd.freqHz.toFixed(2)} Hz</strong></div>
       <div>ζ_d<strong>${(tmd.dampingRatio * 100).toFixed(1)}%</strong></div>
     `;
     const capex = estimateRetrofitCostUsd(this.building, this.retrofit);
@@ -939,10 +1052,31 @@ class QuakeSimApp {
     this.scene.clearParticles();
   }
 
-  private prewarmSimulation(durationS: number): void {
+  private prewarmSimulation(durationS: number, renderTailVisuals = false): void {
     const steps = Math.round(durationS / DT_PHYSICS);
-    for (let i = 0; i < steps; i++) {
+    const tailSteps = renderTailVisuals ? Math.min(steps, 550) : 0; // last ~1.1s at 0.002s physics dt
+    const solidSteps = steps - tailSteps;
+
+    for (let i = 0; i < solidSteps; i++) {
       this.stepPhysicsOnce();
+    }
+
+    if (tailSteps > 0) {
+      const stepsPerVisualFrame = 10; // 0.02s visual frames
+      for (let i = 0; i < tailSteps; i++) {
+        this.stepPhysicsOnce();
+        if ((i + 1) % stepsPerVisualFrame === 0 || i === tailSteps - 1) {
+          const groundAccelG = this.currentGroundSample.accelMps2 / 9.80665;
+          this.scene.renderFrame(
+            this.currentGroundSample.dispM,
+            groundAccelG,
+            this.stateA,
+            this.stateB,
+            stepsPerVisualFrame * DT_PHYSICS,
+            false,
+          );
+        }
+      }
     }
   }
 
@@ -1009,7 +1143,9 @@ class QuakeSimApp {
     const realDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
-    if (this.isPlaying) {
+    const activelySimulating = this.isPlaying && !this.pausedForScreenshot;
+
+    if (activelySimulating) {
       const simDt = realDt * this.timeScale;
       this.physicsAccumulator += simDt;
       let steps = 0;
@@ -1019,7 +1155,6 @@ class QuakeSimApp {
         steps++;
       }
 
-      // Loop historic earthquake cleanly after scenario completion + 3s cool-down
       const maxDur = this.ground.getDurationS();
       if (this.scenarioId !== 'manual' && this.simTimeS >= maxDur + 3.0) {
         this.resetSimulation();
@@ -1033,19 +1168,31 @@ class QuakeSimApp {
       this.stateA,
       this.stateB,
       realDt,
+      this.pausedForScreenshot,
     );
 
     this.audio.update(
       groundAccelG,
       Math.max(this.stateA.maxDriftRatio, this.stateB.maxDriftRatio),
-      this.isPlaying,
+      activelySimulating,
     );
 
     this.updateHud();
 
-    // Render 2D telemetry plots smoothly (~30 Hz)
+    window.__THREE_GAME_DIAGNOSTICS__ = {
+      renderer: this.scene.getDiagnostics(),
+      simTimeS: this.simTimeS,
+      driftAPct: this.stateA.maxDriftRatio * 100,
+      driftBPct: this.stateB.maxDriftRatio * 100,
+      asceA: this.stateA.asceLevel,
+      asceB: this.stateB.asceLevel,
+    };
+
     this.chartFrameCounter++;
-    if (this.chartFrameCounter % 2 === 0 && !this.dockEl.classList.contains('is-collapsed')) {
+    if (
+      this.chartFrameCounter % 2 === 0 &&
+      !this.telemetryDrawerEl.classList.contains('is-collapsed')
+    ) {
       this.renderVisibleCharts();
     }
 
@@ -1110,7 +1257,6 @@ class QuakeSimApp {
     this.setAsceBadge(this.kpiAsceAEl, this.stateA.asceLevel, driftA);
     this.setAsceBadge(this.kpiAsceBEl, this.stateB.asceLevel, driftB);
 
-    // Update projected 3D tower callout tags safely clamped inside viewport
     const labels = this.scene.getTowerLabelScreens(this.currentGroundSample.dispM);
     this.positionTowerTag(
       this.towerATagEl,
@@ -1119,7 +1265,7 @@ class QuakeSimApp {
       'TOWER A · BASELINE',
       driftA,
       this.stateA.asceLevel,
-      '#f43f5e',
+      '#fb7185',
     );
     const retroTag = this.retrofit.baseIsolationEnabled
       ? 'TOWER B · ISOLATED'
@@ -1135,13 +1281,13 @@ class QuakeSimApp {
       retroTag,
       driftB,
       this.stateB.asceLevel,
-      '#22d3ee',
+      '#38bdf8',
     );
   }
 
   private setAsceBadge(el: HTMLElement, level: AsceLevel, driftPct: number): void {
-    el.className = `asce-pill asce-${level}`;
-    el.textContent = `${level} · ${driftPct.toFixed(2)}%`;
+    el.className = `asce-tag asce-${level}`;
+    el.textContent = `${level} ${driftPct.toFixed(2)}%`;
   }
 
   private positionTowerTag(
@@ -1151,30 +1297,159 @@ class QuakeSimApp {
     title: string,
     driftPct: number,
     asce: AsceLevel,
-    dotColor: string,
+    pipColor: string,
   ): void {
-    if (!show || !proj.visible) {
+    const preset = this.scene.cameraRig.getPreset();
+    if (!show || !proj.visible || preset === 'tmd' || preset === 'isolator') {
       el.classList.add('is-hidden');
       return;
     }
-    const minLeft = this.inspectorEl.classList.contains('is-collapsed') ? 90 : 420;
+    const minLeft = this.leftRailEl.classList.contains('is-collapsed') ? 90 : 320;
     const maxLeft = window.innerWidth - 110;
-    // Hide tag cleanly when its projected tower is off-stage (e.g. during close-up presets)
-    if (proj.x < minLeft - 60 || proj.x > maxLeft + 60 || proj.y < 80 || proj.y > window.innerHeight - 200) {
+    const drawerOpen = !this.telemetryDrawerEl.classList.contains('is-collapsed');
+    const maxBottom = window.innerHeight - (drawerOpen ? 275 : 75);
+
+    if (proj.x < minLeft - 60 || proj.x > maxLeft + 60 || proj.y < 52 || proj.y > maxBottom) {
       el.classList.add('is-hidden');
       return;
     }
     const clampedX = Math.max(minLeft, Math.min(maxLeft, proj.x));
-    const clampedY = Math.max(148, Math.min(window.innerHeight - 280, proj.y));
+    const clampedY = Math.max(118, Math.min(maxBottom, proj.y));
 
     el.classList.remove('is-hidden');
     el.style.left = `${clampedX}px`;
     el.style.top = `${clampedY}px`;
     el.innerHTML = `
-      <span class="tag-dot" style="background:${dotColor}"></span>
+      <span class="tag-pip" style="background:${pipColor}"></span>
       <span>${title}</span>
-      <span class="asce-pill asce-${asce}">${asce} ${driftPct.toFixed(2)}%</span>
+      <span class="asce-tag asce-${asce}">${asce} ${driftPct.toFixed(2)}%</span>
     `;
+  }
+
+  private installKeyboardShortcuts(): void {
+    window.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.togglePlay();
+      } else if (e.key === 'x' || e.key === 'X') {
+        this.toggleXray();
+      } else if (e.key === 't' || e.key === 'T') {
+        this.setTelemetryExpanded(this.telemetryDrawerEl.classList.contains('is-collapsed'));
+      } else if (e.key === 'h' || e.key === 'H') {
+        this.setInspectorCollapsed(!this.leftRailEl.classList.contains('is-collapsed'));
+      } else if (e.key === '1') {
+        this.selectCameraPreset('overview');
+      } else if (e.key === '2') {
+        this.selectCameraPreset('tmd');
+      } else if (e.key === '3') {
+        this.selectCameraPreset('isolator');
+      } else if (e.key === '4') {
+        this.selectCameraPreset('elevation');
+      } else if (e.key === '5') {
+        this.selectCameraPreset('orbit');
+      }
+    });
+  }
+
+  private installTestHooks(): void {
+    const supportedStates = new Set([
+      'default',
+      'xray',
+      'tmd-closeup',
+      'tmd-xray',
+      'telemetry',
+      'isolator',
+      'verify',
+    ]);
+
+    window.__THREE_GAME_TEST_HOOKS__ = {
+      seed: (n: number) => {
+        this.scene.setSeed(n);
+      },
+      setPausedForScreenshot: (paused: boolean) => {
+        this.pausedForScreenshot = paused;
+      },
+      setReducedMotion: (enabled: boolean) => {
+        this.scene.setReducedMotion(enabled);
+      },
+      hideDebugUi: (_hide: boolean) => {
+        // Production UI has no separate debug overlay
+      },
+      setState: async (name: string) => {
+        if (!supportedStates.has(name)) {
+          throw new Error(`Unknown test state: ${name}`);
+        }
+        this.modals.close();
+        this.splitMode = true;
+        this.splitBtn.classList.toggle('is-active', true);
+        this.scene.setSplitMode(true);
+        this.setInspectorCollapsed(false);
+        this.selectRailTab('retrofit');
+
+        if (name === 'isolator') {
+          this.building = { stories: 8, storyHeightM: 3.5, material: 'steel', dampingRatio: 0.02 };
+          this.retrofit = {
+            ...BASELINE_RETROFIT,
+            tmdEnabled: false,
+            baseIsolationEnabled: true,
+            isolationPeriodS: 2.8,
+          };
+          this.scenarioId = 'kobe-1995';
+          this.soilClass = 'C';
+          this.intensity = 1.0;
+        } else {
+          this.building = { stories: 8, storyHeightM: 3.5, material: 'steel', dampingRatio: 0.02 };
+          this.retrofit = {
+            tmdEnabled: true,
+            tmdMassRatio: 0.06,
+            tmdTuningScale: 1.0,
+            tmdDampingScale: 1.0,
+            baseIsolationEnabled: false,
+            isolationPeriodS: 2.6,
+            crossBracingEnabled: false,
+          };
+          this.scenarioId = 'mexico-1985';
+          this.soilClass = 'E';
+          this.intensity = 1.0;
+        }
+
+        this.syncControlsToState();
+        this.ground.configure(this.scenarioId, this.soilClass, this.intensity);
+        this.rebuildSystemsAndReset(true);
+
+        const isXray = name === 'xray' || name === 'tmd-xray';
+        this.setXrayState(isXray);
+        this.setTelemetryExpanded(name === 'telemetry');
+
+        if (name === 'tmd-closeup' || name === 'tmd-xray') {
+          this.selectCameraPreset('tmd', true);
+          this.prewarmSimulation(11.6, true);
+        } else if (name === 'isolator') {
+          this.selectCameraPreset('isolator', true);
+          this.prewarmSimulation(5.6, true);
+        } else {
+          this.selectCameraPreset('overview', true);
+          this.prewarmSimulation(9.3, true);
+        }
+
+        if (name === 'telemetry') {
+          this.renderVisibleCharts();
+        }
+        if (name === 'verify') {
+          this.modals.openVerifyMath();
+        }
+
+        this.updateHud();
+        return { state: name };
+      },
+    };
   }
 }
 

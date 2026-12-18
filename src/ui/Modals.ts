@@ -151,7 +151,7 @@ export class ModalManager {
         <div class="modal-body">
           <div class="challenge-current-bar">
             <span><strong>Active Tower B Design:</strong> ${tmdDesc} · ${isoDesc} · ${braceDesc}</span>
-            <span class="muted">Adjust retrofits in the left inspector, then evaluate below.</span>
+            <span class="muted">Adjust retrofits in the floating Retrofit rail, then evaluate below.</span>
           </div>
           <div class="challenge-list">
             ${CHALLENGE_MISSIONS.map((m) => {

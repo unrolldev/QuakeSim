@@ -3,32 +3,47 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export type CameraPreset = 'overview' | 'tmd' | 'isolator' | 'elevation' | 'orbit';
 
+/**
+ * Smooth cubic-eased camera rig with FOV compression for hero presets,
+ * seamless OrbitControls interruption, and immediate snap mode for deterministic captures.
+ */
 export class CameraRig {
   public readonly controls: OrbitControls;
 
   private activePreset: CameraPreset = 'overview';
   private isTransitioning = false;
   private autoOrbitEnabled = false;
+  private transitionProgress = 1;
+  private transitionDuration = 0.85;
 
-  private desiredPos = new THREE.Vector3(0, 22, 46);
+  private startPos = new THREE.Vector3(0, 22, 78);
+  private startTarget = new THREE.Vector3(0, 12, 0);
+  private startFov = 42;
+
+  private desiredPos = new THREE.Vector3(0, 22, 78);
   private desiredTarget = new THREE.Vector3(0, 12, 0);
+  private desiredFov = 42;
 
   private roofHeightM = 28;
   private splitMode = true;
   private focusTowerX = 10.0;
 
+  private camera: THREE.PerspectiveCamera;
+
   constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement) {
+    this.camera = camera;
     this.controls = new OrbitControls(camera, domElement);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.06;
+    this.controls.dampingFactor = 0.055;
     this.controls.maxPolarAngle = Math.PI * 0.485;
-    this.controls.minDistance = 8;
-    this.controls.maxDistance = 140;
+    this.controls.minDistance = 6;
+    this.controls.maxDistance = 150;
     this.controls.target.copy(this.desiredTarget);
 
     // Stop automated preset tween as soon as the user manually orbits/pans/zooms
     this.controls.addEventListener('start', () => {
       this.isTransitioning = false;
+      this.transitionProgress = 1;
       if (this.autoOrbitEnabled) {
         this.autoOrbitEnabled = false;
         this.controls.autoRotate = false;
@@ -36,9 +51,7 @@ export class CameraRig {
     });
 
     this.computePresetPose('overview');
-    camera.position.copy(this.desiredPos);
-    this.controls.target.copy(this.desiredTarget);
-    this.controls.update();
+    this.snapToDesired();
   }
 
   public setSceneGeometry(roofHeightM: number, splitMode: boolean): void {
@@ -47,16 +60,42 @@ export class CameraRig {
     this.focusTowerX = splitMode ? 10.0 : 0;
     if (this.isTransitioning || this.activePreset === 'overview') {
       this.computePresetPose(this.activePreset);
+      if (!this.isTransitioning) {
+        this.snapToDesired();
+      }
     }
   }
 
-  public applyPreset(preset: CameraPreset): void {
+  public applyPreset(preset: CameraPreset, immediate = false): void {
     this.activePreset = preset;
     this.autoOrbitEnabled = preset === 'orbit';
     this.controls.autoRotate = this.autoOrbitEnabled;
-    this.controls.autoRotateSpeed = 1.1;
+    this.controls.autoRotateSpeed = 0.95;
+
+    this.startPos.copy(this.camera.position);
+    this.startTarget.copy(this.controls.target);
+    this.startFov = this.camera.fov;
+
     this.computePresetPose(preset);
-    this.isTransitioning = true;
+
+    if (immediate) {
+      this.snapToDesired();
+    } else {
+      this.transitionProgress = 0;
+      this.isTransitioning = true;
+    }
+  }
+
+  private snapToDesired(): void {
+    this.isTransitioning = false;
+    this.transitionProgress = 1;
+    this.camera.position.copy(this.desiredPos);
+    this.controls.target.copy(this.desiredTarget);
+    if (Math.abs(this.camera.fov - this.desiredFov) > 0.01) {
+      this.camera.fov = this.desiredFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.controls.update();
   }
 
   public getPreset(): CameraPreset {
@@ -69,34 +108,43 @@ export class CameraRig {
 
     switch (preset) {
       case 'overview': {
-        // Frame both full towers (including rooftop TMD penthouse & hydraulic shake tables) cleanly between KPI ribbon and bottom dock
-        const dist = this.splitMode ? Math.max(84, h * 3.0) : Math.max(54, h * 1.95);
-        const offsetX = this.splitMode ? -4.8 : -2.6;
-        this.desiredTarget.set(offsetX, h * 0.4, 0);
-        this.desiredPos.set(offsetX + 5.5, h * 0.55 + 6.5, dist);
+        // Hero architectural showcase composition: frames both shake tables & TMD penthouses
+        // in the unobstructed center-right 86%+ 3D stage with clean headroom below top KPI strip.
+        const dist = this.splitMode ? Math.max(79, h * 2.82) : Math.max(54, h * 1.92);
+        const offsetX = this.splitMode ? -1.4 : -0.6;
+        this.desiredTarget.set(offsetX, h * 0.49, 0);
+        this.desiredPos.set(offsetX + 4.8, h * 0.55 + 4.4, dist);
+        this.desiredFov = 42;
         break;
       }
       case 'tmd': {
-        this.desiredTarget.set(towerX - 1.2, h + 2.6, 0);
-        this.desiredPos.set(towerX + 6.2, h + 6.2, 9.6);
+        // Cinematic telephoto close-up framing the Taipei-101 brushed-gold pendulum & dampers
+        // centered cleanly below the top KPI strip and clear of the left CAD rail.
+        this.desiredTarget.set(towerX - 0.55, h + 2.35, 0);
+        this.desiredPos.set(towerX + 6.9, h + 5.15, 12.8);
+        this.desiredFov = 35;
         break;
       }
       case 'isolator': {
-        this.desiredTarget.set(towerX - 1.0, 1.4, 0);
-        this.desiredPos.set(towerX + 6.4, 2.8, 9.8);
+        // Tight engineering framing on laminated lead-rubber bearings & platen actuators
+        this.desiredTarget.set(towerX - 0.4, 1.35, 0);
+        this.desiredPos.set(towerX + 6.4, 2.55, 10.4);
+        this.desiredFov = 35;
         break;
       }
       case 'elevation': {
-        const dist = this.splitMode ? Math.max(86, h * 3.05) : Math.max(56, h * 2.0);
-        const offsetX = this.splitMode ? -4.8 : -2.6;
-        this.desiredTarget.set(offsetX, h * 0.4, 0);
-        this.desiredPos.set(offsetX, h * 0.42, dist);
+        const dist = this.splitMode ? Math.max(72, h * 2.55) : Math.max(48, h * 1.8);
+        const offsetX = this.splitMode ? -1.8 : -0.8;
+        this.desiredTarget.set(offsetX, h * 0.48, 0);
+        this.desiredPos.set(offsetX, h * 0.5, dist);
+        this.desiredFov = 36;
         break;
       }
       case 'orbit': {
-        const offsetX = this.splitMode ? -4.0 : -2.0;
-        this.desiredTarget.set(offsetX, h * 0.38, 0);
-        this.desiredPos.set(16, h * 0.62 + 6, this.splitMode ? 62 : 42);
+        const offsetX = this.splitMode ? -1.6 : -0.6;
+        this.desiredTarget.set(offsetX, h * 0.46, 0);
+        this.desiredPos.set(14, h * 0.58 + 5, this.splitMode ? 58 : 38);
+        this.desiredFov = 42;
         break;
       }
     }
@@ -104,14 +152,23 @@ export class CameraRig {
 
   public update(camera: THREE.PerspectiveCamera, dt: number): void {
     if (this.isTransitioning) {
-      const alpha = 1 - Math.exp(-5.2 * Math.min(0.05, dt));
-      camera.position.lerp(this.desiredPos, alpha);
-      this.controls.target.lerp(this.desiredTarget, alpha);
+      this.transitionProgress = Math.min(
+        1,
+        this.transitionProgress + Math.min(0.05, dt) / this.transitionDuration,
+      );
+      // Quintic smoothstep (zero velocity & acceleration at start and end)
+      const t = this.transitionProgress;
+      const ease = t * t * t * (t * (t * 6 - 15) + 10);
 
-      if (
-        camera.position.distanceTo(this.desiredPos) < 0.08 &&
-        this.controls.target.distanceTo(this.desiredTarget) < 0.08
-      ) {
+      camera.position.lerpVectors(this.startPos, this.desiredPos, ease);
+      this.controls.target.lerpVectors(this.startTarget, this.desiredTarget, ease);
+      const nextFov = this.startFov + (this.desiredFov - this.startFov) * ease;
+      if (Math.abs(camera.fov - nextFov) > 0.01) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
+
+      if (this.transitionProgress >= 1) {
         this.isTransitioning = false;
       }
     }

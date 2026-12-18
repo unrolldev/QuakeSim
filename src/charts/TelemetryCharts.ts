@@ -75,8 +75,8 @@ export function renderTimeHistoryChart(
   drawGridFrame(ctx, padL, padT, plotW, plotH, 4, 4);
 
   // Header & Legend
-  ctx.font = '600 10px "Inter", sans-serif';
-  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 10px "IBM Plex Sans", sans-serif';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillText('ROOF ACCEL (g)', padL, 13);
 
   ctx.font = '500 9px "JetBrains Mono", monospace';
@@ -88,9 +88,9 @@ export function renderTimeHistoryChart(
     ctx.fillText(label, legendX, 13);
     legendX -= 12;
   };
-  drawLegend('B:RETRO', '#22d3ee');
-  if (splitMode) drawLegend('A:BASE', '#f43f5e');
-  drawLegend('GND', '#94a3b8');
+  drawLegend('B:RETRO', '#38bdf8');
+  if (splitMode) drawLegend('A:BASE', '#fb7185');
+  drawLegend('GND', '#8b9bb0');
 
   // Show most recent 18 seconds
   const windowS = 18;
@@ -213,8 +213,8 @@ export function renderFftSpectrumChart(
 
   drawGridFrame(ctx, padL, padT, plotW, plotH, 4, 5);
 
-  ctx.font = '600 10px "Inter", sans-serif';
-  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 10px "IBM Plex Sans", sans-serif';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillText('FFT RESONANCE (Hz)', padL, 13);
 
   ctx.font = '500 9px "JetBrains Mono", monospace';
@@ -222,10 +222,10 @@ export function renderFftSpectrumChart(
   ctx.fillStyle = '#f59e0b';
   ctx.fillText('GND', w - padR - (splitMode ? 96 : 48), 13);
   if (splitMode) {
-    ctx.fillStyle = '#f43f5e';
+    ctx.fillStyle = '#fb7185';
     ctx.fillText('A', w - padR - 58, 13);
   }
-  ctx.fillStyle = '#22d3ee';
+  ctx.fillStyle = '#38bdf8';
   ctx.fillText('B:TMD', w - padR, 13);
   ctx.textAlign = 'left';
 
@@ -348,17 +348,17 @@ export function renderDriftProfileChart(
 
   drawGridFrame(ctx, padL, padT, plotW, plotH, Math.min(6, stories), 4);
 
-  ctx.font = '600 10px "Inter", sans-serif';
-  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 10px "IBM Plex Sans", sans-serif';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillText('STORY DRIFT (%)', padL, 13);
 
   ctx.font = '500 9px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
   if (splitMode) {
-    ctx.fillStyle = '#f43f5e';
+    ctx.fillStyle = '#fb7185';
     ctx.fillText('■ A', w - padR - 32, 13);
   }
-  ctx.fillStyle = '#22d3ee';
+  ctx.fillStyle = '#38bdf8';
   ctx.fillText('■ B', w - padR, 13);
   ctx.textAlign = 'left';
 
@@ -457,8 +457,8 @@ export function renderHysteresisChart(
   ctx.lineTo(cx, padT + plotH);
   ctx.stroke();
 
-  ctx.font = '600 10px "Inter", sans-serif';
-  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 10px "IBM Plex Sans", sans-serif';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillText('HYSTERESIS (MN vs cm)', padL, 13);
 
   // Recent 400 samples (~8 seconds) so loops stay clean and legible
