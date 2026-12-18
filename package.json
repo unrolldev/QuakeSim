@@ -5,10 +5,10 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "homepage": "https://Mid-NIGHTSHARK.github.io/QuakeSim/",
+  "homepage": "https://unrolldev.github.io/QuakeSim/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Mid-NIGHTSHARK/QuakeSim.git"
+    "url": "https://github.com/unrolldev/QuakeSim.git"
   },
   "scripts": {
     "dev": "vite",

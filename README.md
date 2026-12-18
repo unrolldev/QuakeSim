@@ -3,11 +3,11 @@
 
   <br /><br />
 
-  <a href="https://Mid-NIGHTSHARK.github.io/QuakeSim/">
+  <a href="https://unrolldev.github.io/QuakeSim/">
     <img src="https://img.shields.io/badge/Live_Demo-Launch_3D_Simulator-22d3ee?style=for-the-badge&logo=vercel&logoColor=070b14" alt="Live Demo" />
   </a>
-  <a href="https://github.com/Mid-NIGHTSHARK/QuakeSim/actions/workflows/deploy.yml">
-    <img src="https://github.com/Mid-NIGHTSHARK/QuakeSim/actions/workflows/deploy.yml/badge.svg" alt="Deploy Status" />
+  <a href="https://github.com/unrolldev/QuakeSim/actions/workflows/deploy.yml">
+    <img src="https://github.com/unrolldev/QuakeSim/actions/workflows/deploy.yml/badge.svg" alt="Deploy Status" />
   </a>
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Three.js-WebGL2_PostFX-000000?style=flat-square&logo=threedotjs&logoColor=white" alt="Three.js WebGL2" />
@@ -19,7 +19,7 @@
   <h3>Real-Time Coupled MDOF Structural Physics · Jacobi Modal Analysis · Taipei-101 3D Tuned Mass Damper</h3>
 
   <p>
-    <strong><a href="https://Mid-NIGHTSHARK.github.io/QuakeSim/">Launch Live 3D Simulator →</a></strong>
+    <strong><a href="https://unrolldev.github.io/QuakeSim/">Launch Live 3D Simulator →</a></strong>
     &nbsp;·&nbsp;
     <a href="ARCHITECTURE.md">System Architecture</a>
     &nbsp;·&nbsp;
@@ -125,7 +125,7 @@ For full mathematical derivations and rendering details, see [`ARCHITECTURE.md`]
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Mid-NIGHTSHARK/QuakeSim.git
+git clone https://github.com/unrolldev/QuakeSim.git
 cd QuakeSim
 
 # 2. Install dependencies
