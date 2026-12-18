@@ -1,0 +1,31 @@
+{
+  "name": "quakesim",
+  "version": "1.0.0",
+  "description": "QuakeSim — 3D Structural Dynamics, Seismic Resonance & Tuned Mass Damper Laboratory",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://Mid-NIGHTSHARK.github.io/QuakeSim/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mid-NIGHTSHARK/QuakeSim.git"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "lucide": "^0.511.0",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.176.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}
